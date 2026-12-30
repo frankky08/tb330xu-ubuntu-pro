@@ -530,18 +530,22 @@ After=multi-user.target
 [Service]
 Type=oneshot
 ExecStart=/bin/bash /usr/local/libexec/tb330-qemu-check
-StandardOutput=tty
-StandardError=inherit
-TTYPath=/dev/ttyAMA0
+StandardInput=null
+StandardOutput=null
+StandardError=null
 SERVICE
+# Prevent serial-getty from holding /dev/ttyAMA0 or interleaving a login prompt
+# while tb330-qemu-check writes verification markers to the serial console.
+ln -sfn /dev/null "$root/etc/systemd/system/serial-getty@ttyAMA0.service"
 cat > "$root/usr/local/libexec/tb330-qemu-check" <<'GUEST'
+exec >/dev/ttyAMA0 2>&1
 set -euo pipefail
 finish() {
     status=$?
     if (( status )); then
-        printf 'TB330_QEMU_FAIL exit=%s\n' "$status"
+        printf '\nTB330_QEMU_FAIL exit=%s\n' "$status"
     else
-        printf 'TB330_QEMU_PASS\n'
+        printf '\nTB330_QEMU_PASS\n'
     fi
     sync
     systemctl --no-block poweroff

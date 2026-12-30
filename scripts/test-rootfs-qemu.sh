@@ -461,7 +461,9 @@ if [[ -z "$kernel" ]]; then
     mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$root/sys"
     mount --bind /dev "$root/dev"
     mount --bind /dev/pts "$root/dev/pts"
+    mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
     mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
+    mkdir -p -- "$root/tmp/qemu-apt-lists/partial"
     made_policy=0
     if [[ ! -e "$root/usr/sbin/policy-rc.d" ]]; then
         printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
@@ -473,10 +475,25 @@ if [[ -z "$kernel" ]]; then
         mv -- "$root/etc/resolv.conf" "$scratch/resolv.conf"
     fi
     cp -L -- /etc/resolv.conf "$root/etc/resolv.conf"
-    chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
+    # Isolate APT to Ubuntu archive lists only: avoids AppStream DEP-11 icon metadata
+    # and Mozilla's multi-megabyte single-line InRelease hitting qemu-user getline ENOMEM.
+    if grep -Eq '^[[:space:]]*deb[[:space:]]' "$root/etc/apt/sources.list" 2>/dev/null; then
+        apt_opts=(-o Dir::Etc::sourceparts=/dev/null -o Dir::Etc::parts=/dev/null -o Dir::State::lists=/tmp/qemu-apt-lists)
+    else
+        apt_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=/dev/null
+                  -o Dir::Etc::parts=/dev/null -o Dir::State::lists=/tmp/qemu-apt-lists)
+    fi
+    chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" update
     chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
-        apt-get install -y --no-install-recommends linux-image-generic initramfs-tools
-    chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get clean
+        apt-get "${apt_opts[@]}" install -y --no-install-recommends linux-image-virtual initramfs-tools
+    mapfile -t kernels < <(find "$root/boot" -maxdepth 1 -type f -name 'vmlinuz-*-generic' | sort -V)
+    (( ${#kernels[@]} )) || die "Ubuntu did not install a generic ARM64 kernel"
+    version=${kernels[-1]##*/vmlinuz-}
+    if [[ -z $(find "$root/lib/modules/$version" "$root/usr/lib/modules/$version" -name 'zram.ko*' -print -quit 2>/dev/null) ]]; then
+        chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
+            apt-get "${apt_opts[@]}" install -y --no-install-recommends "linux-modules-extra-$version"
+    fi
+    chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" clean
     if (( made_policy )); then
         rm -f -- "$root/usr/sbin/policy-rc.d"
     fi
@@ -484,10 +501,7 @@ if [[ -z "$kernel" ]]; then
     if [[ -e "$scratch/resolv.conf" || -L "$scratch/resolv.conf" ]]; then
         mv -T -- "$scratch/resolv.conf" "$root/etc/resolv.conf"
     fi
-    umount -- "$root/dev/pts" "$root/dev" "$root/run" "$root/sys" "$root/proc"
-    mapfile -t kernels < <(find "$root/boot" -maxdepth 1 -type f -name 'vmlinuz-*-generic' | sort -V)
-    (( ${#kernels[@]} )) || die "Ubuntu did not install a generic ARM64 kernel"
-    version=${kernels[-1]##*/vmlinuz-}
+    umount -- "$root/dev/pts" "$root/dev" "$root/tmp" "$root/run" "$root/sys" "$root/proc"
     cp -- "$root/boot/vmlinuz-$version" "$scratch/vmlinuz"
     cp -- "$root/boot/initrd.img-$version" "$scratch/initrd.img"
     kernel="$scratch/vmlinuz"
@@ -543,7 +557,9 @@ if [[ -f /etc/systemd/system/tb330xu-first-login.service ]]; then
         echo 'First login must not run in the multi-user guest'
         exit 1
     fi
-    [[ $(systemctl show -p ActiveState --value tb330xu-first-login.service) == inactive ]]
+    first_login_state=$(systemctl show -p ActiveState --value tb330xu-first-login.service)
+    printf 'tb330xu-first-login ActiveState=%s\n' "$first_login_state"
+    [[ "$first_login_state" == inactive ]]
 fi
 while read -r unit; do
     [[ "$(systemctl show -p LoadState --value "$unit")" == masked ]] ||
@@ -557,7 +573,9 @@ if [[ -n "$failed" ]]; then
     printf '%s\n' "$failed"
     exit 1
 fi
+echo 'systemctl --failed: 0 failed units'
 free -m
+df -h /
 systemctl is-enabled display-manager.service
 [[ "$(systemctl show -p LoadState --value display-manager.service)" == loaded ]]
 case "$(systemctl show -p FragmentPath --value display-manager.service)" in

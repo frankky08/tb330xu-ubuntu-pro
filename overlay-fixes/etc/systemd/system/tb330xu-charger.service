@@ -1,0 +1,12 @@
+[Unit]
+Description=TB330XU MediaTek charging framework and USB-PD
+After=tb330fu-otg.service
+Wants=tb330fu-otg.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/tb330xu-charger
+
+[Install]
+WantedBy=multi-user.target

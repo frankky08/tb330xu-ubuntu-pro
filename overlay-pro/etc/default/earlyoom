@@ -1,0 +1,2 @@
+# Act only when available RAM <= 4 % and free swap <= 10 %. No inner quotes: systemd splits this on spaces.
+EARLYOOM_ARGS="-r 3600 -m 4 -s 10 --avoid ^(systemd|systemd-.*|dbus-daemon|gdm3|gdm-.*|gnome-shell|gnome-session.*|Xwayland|NetworkManager|ModemManager|wpa_supplicant|sshd|pipewire|pipewire-pulse|wireplumber|bluetoothd|tb330.*|ccci_.*)$ --prefer ^(Isolated.*|Web.Content)$"

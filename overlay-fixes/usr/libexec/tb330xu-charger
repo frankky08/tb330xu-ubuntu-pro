@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+fail() { echo "TB330XU charger: $*" >&2; exit 1; }
+i=0
+until [ -d /sys/module/sc8989x_charger ] && [ -d /sys/module/tcpci_late_sync ]; do
+    [ "$i" -lt 60 ] || fail "timed out waiting for charger and TCPCI"
+    sleep 1
+    i=$((i+1))
+done
+for m in adapter_class mtk_charger_algorithm_class mtk_pd_adapter mtk_chg_type_det mtk_charger_framework mtk_pd_charging; do
+    [ ! -d "/sys/module/$m" ] || continue
+    /sbin/insmod "/usr/lib/tb330fu/modules/$m.ko" || fail "insmod failed for $m"
+done

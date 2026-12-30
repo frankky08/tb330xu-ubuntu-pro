@@ -1,0 +1,2433 @@
+diff --git a/overlay/etc/environment.d/90-tb330-mutter.conf b/overlay/etc/environment.d/90-tb330-mutter.conf
+index 872cd56..668e4ba 100644
+--- a/overlay/etc/environment.d/90-tb330-mutter.conf
++++ b/overlay/etc/environment.d/90-tb330-mutter.conf
+@@ -1,3 +1,4 @@
++TB_DRM_MODE=simpledrm
+ PAN_MESA_DEBUG=noafbc
+ MUTTER_DEBUG_DISABLE_HW_CURSORS=1
+ MUTTER_DEBUG_USE_KMS_MODIFIERS=0
+diff --git a/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf b/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf
+index 591a1f2..78b117c 100644
+--- a/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf
++++ b/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf
+@@ -3,7 +3,4 @@ Requires=tb330fu-gpu.service
+ After=tb330fu-gpu.service
+ 
+ [Service]
+-Environment=PAN_MESA_DEBUG=noafbc
+-Environment=MUTTER_DEBUG_DISABLE_HW_CURSORS=1
+-Environment=MUTTER_DEBUG_USE_KMS_MODIFIERS=0
+-Environment=MUTTER_DEBUG_SEND_KMS_MODIFIERS=0
++EnvironmentFile=/etc/environment.d/90-tb330-mutter.conf
+diff --git a/overlay/etc/systemd/system/systemd-suspend.service.d/10-tb330-preflight.conf b/overlay/etc/systemd/system/systemd-suspend.service.d/10-tb330-preflight.conf
+index bdeb1a9..8ca1565 100644
+--- a/overlay/etc/systemd/system/systemd-suspend.service.d/10-tb330-preflight.conf
++++ b/overlay/etc/systemd/system/systemd-suspend.service.d/10-tb330-preflight.conf
+@@ -1,2 +1,2 @@
+ [Service]
+-ExecStartPre=/usr/local/sbin/tb330-suspend-preflight
++ExecStartPre=-/usr/local/sbin/tb330-suspend-preflight
+diff --git a/overlay/etc/systemd/system/tb330fu-folio-lid.service b/overlay/etc/systemd/system/tb330fu-folio-lid.service
+index ff04870..8f0f1a9 100644
+--- a/overlay/etc/systemd/system/tb330fu-folio-lid.service
++++ b/overlay/etc/systemd/system/tb330fu-folio-lid.service
+@@ -2,6 +2,8 @@
+ Description=TB330FU folio hall_irq to standard SW_LID input proxy
+ After=local-fs.target systemd-udevd.service tb330fu-devd.service
+ Before=graphical.target
++ConditionFileIsExecutable=/usr/local/sbin/tb330fu-folio-lid
++ConditionPathExists=/usr/lib/tb330fu/modules/hall_mod.ko
+ 
+ [Service]
+ Type=simple
+diff --git a/overlay/etc/systemd/system/tb330xu-android-hal.service b/overlay/etc/systemd/system/tb330xu-android-hal.service
+index e1808c1..41030d9 100644
+--- a/overlay/etc/systemd/system/tb330xu-android-hal.service
++++ b/overlay/etc/systemd/system/tb330xu-android-hal.service
+@@ -1,10 +1,12 @@
+ [Unit]
+ Description=TB330XU Android Binder HAL Runtime (Sensors + Camera3)
+ After=tb330xu-modem.service tb330xu-hw-extras.service
+-Wants=tb330xu-modem.service tb330xu-hw-extras.service
++Requires=tb330xu-modem.service tb330xu-hw-extras.service
+ 
+ [Service]
+ Type=oneshot
++KillMode=control-group
++ExecStopPost=/usr/bin/rm -f /run/tb330-hal/props.seed
+ RemainAfterExit=yes
+ ExecStart=/usr/libexec/tb330xu-android-hal.sh
+ 
+diff --git a/overlay/etc/systemd/system/tb330xu-hw-extras.service b/overlay/etc/systemd/system/tb330xu-hw-extras.service
+index ab4e139..a646a4a 100644
+--- a/overlay/etc/systemd/system/tb330xu-hw-extras.service
++++ b/overlay/etc/systemd/system/tb330xu-hw-extras.service
+@@ -1,6 +1,5 @@
+ [Unit]
+ Description=TB330XU Sensors (SCP/IIO) + Camera ISP/MDP/V4L2 Loopback
+-Before=gdm.service display-manager.service
+ After=tb330xu-modem.service tb330fu-audio.service
+ Wants=tb330xu-modem.service
+ 
+diff --git a/overlay/etc/systemd/system/tb330xu-powersave.service b/overlay/etc/systemd/system/tb330xu-powersave.service
+index d2d1fa3..13d9953 100644
+--- a/overlay/etc/systemd/system/tb330xu-powersave.service
++++ b/overlay/etc/systemd/system/tb330xu-powersave.service
+@@ -1,6 +1,6 @@
+ [Unit]
+-Description=TB330XU screen-off CPU power-saving daemon
+-After=tb330fu-cpufreq.service tb330fu-gpu.service
++Description=TB330XU thermal and screen-off CPU limits
++After=tb330fu-cpufreq.service
+ 
+ [Service]
+ Type=simple
+diff --git a/overlay/etc/systemd/system/tb330xu-rediska-prop.service b/overlay/etc/systemd/system/tb330xu-rediska-prop.service
+index ddbfd42..8632295 100644
+--- a/overlay/etc/systemd/system/tb330xu-rediska-prop.service
++++ b/overlay/etc/systemd/system/tb330xu-rediska-prop.service
+@@ -1,6 +1,10 @@
+ [Unit]
+ Description=TB330XU Rediska Android Property Service
+ After=tb330xu-modem.service
++PartOf=tb330xu-android-hal.service
++ConditionPathExists=/run/tb330-hal/props.seed
++ConditionFileIsExecutable=/usr/local/libexec/rediska-android-property-service
++ConditionPathExists=/usr/lib/tb330fu/rediska/librediska-no-selinux-xattr.so
+ 
+ [Service]
+ Type=notify
+diff --git a/overlay/etc/systemd/system/tb330xu-stylusd.service b/overlay/etc/systemd/system/tb330xu-stylusd.service
+index fcadfac..6c1948c 100644
+--- a/overlay/etc/systemd/system/tb330xu-stylusd.service
++++ b/overlay/etc/systemd/system/tb330xu-stylusd.service
+@@ -1,6 +1,6 @@
+ [Unit]
+ Description=TB330XU uinput stylus proxy with landscape/portrait transform
+-After=local-fs.target
++After=local-fs.target tb330xu-stylus-fix.service
+ Before=tb330fu-gnome.service
+ 
+ [Service]
+diff --git a/overlay/usr/lib/systemd/system-sleep/90-tb330-resume b/overlay/usr/lib/systemd/system-sleep/90-tb330-resume
+index c0a16da..21515a8 100755
+--- a/overlay/usr/lib/systemd/system-sleep/90-tb330-resume
++++ b/overlay/usr/lib/systemd/system-sleep/90-tb330-resume
+@@ -1,30 +1,64 @@
+ #!/bin/sh
+-BL="/sys/class/leds/lcd-backlight/brightness"
+-SBL="/sys/class/backlight/lcd-backlight/brightness"
+-SAVE="/run/tb330-saved-brightness"
++set -eu
++fail() { echo "90-tb330-resume: $*" >&2; exit 1; }
++config=/etc/default/tb330xu
++read_default() {
++    awk -v key="$1=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
++        END { if (n != 1) exit 1; print value }' "$config"
++}
++TB_USER=$(read_default TB_USER) || fail "missing or duplicate TB_USER"
++TB_DRM_MODE=$(read_default TB_DRM_MODE) || fail "missing or duplicate TB_DRM_MODE"
++case "$TB_USER" in ''|[!a-z_]*|*[!a-z0-9_-]*) fail "invalid TB_USER" ;; esac
++case "$TB_DRM_MODE" in simpledrm|mdrm) ;; *) fail "invalid TB_DRM_MODE" ;; esac
++entry=$(getent passwd "$TB_USER") || fail "unknown account $TB_USER"
++IFS=: read -r account _ uid _ _ home _ <<EOF
++$entry
++EOF
++[ "$account" = "$TB_USER" ] || fail "wrong account"
++case "$uid" in ''|0*|*[!0-9]*) fail "invalid desktop UID" ;; esac
++case "$home" in /home/[a-zA-Z0-9_-]*) ;; *) fail "invalid home" ;; esac
++case "${home#/home/}" in *[!a-zA-Z0-9._-]*) fail "invalid home" ;; esac
++[ -d "$home" ] || fail "missing home"
++runtime=/run/user/$uid
+ 
+-case "${1:-}" in
+-  pre)
+-    CUR=$(cat "$BL" 2>/dev/null || echo 102)
+-    [ "${CUR:-0}" -gt 0 ] && echo "$CUR" > "$SAVE"
+-    if [ -S /run/user/1000/bus ]; then
+-        runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+-            busctl --user set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig \
+-            org.gnome.Mutter.DisplayConfig PowerSaveMode i 1 >/dev/null 2>&1 || true
+-    fi
+-    [ -w "$BL" ] && echo 0 > "$BL" 2>/dev/null || true
+-    ;;
+-  post)
+-    CUR=102
+-    [ -r "$SAVE" ] && CUR=$(cat "$SAVE" 2>/dev/null || echo 102)
+-    [ "${CUR:-0}" -le 0 ] && CUR=102
+-    if [ -S /run/user/1000/bus ]; then
+-        runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+-            busctl --user set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig \
+-            org.gnome.Mutter.DisplayConfig PowerSaveMode i 0 >/dev/null 2>&1 || true
++# Sleep hooks may run while the user session is frozen. Bound the D-Bus call.
++set_display() {
++    [ -S "$runtime/bus" ] || return 0
++    timeout 2s runuser -u "$TB_USER" -- env HOME="$home" XDG_RUNTIME_DIR="$runtime" \
++        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
++        busctl --user set-property org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig \
++        org.gnome.Mutter.DisplayConfig PowerSaveMode i "$1" || echo "display session unavailable" >&2
++}
++
++case "$TB_DRM_MODE" in
++    mdrm) names="lcd-backlight tb330fu_bl" ;;
++    *) names="tb330fu_bl lcd-backlight" ;;
++esac
++brightness=/sys/class/leds/lcd-backlight/brightness
++for name in $names; do
++    path=/sys/class/backlight/$name/brightness
++    if [ -r "$path" ] && [ -w "$path" ]; then
++        brightness=$path
++        break
+     fi
+-    [ -w "$BL" ] && echo "$CUR" > "$BL" 2>/dev/null || true
+-    [ -w "$SBL" ] && echo "$CUR" > "$SBL" 2>/dev/null || true
+-    ;;
++done
++if [ ! -r "$brightness" ] || [ ! -w "$brightness" ]; then fail "no usable backlight"; fi
++save=/run/tb330-saved-brightness
++case "${1:-}" in
++    pre)
++        value=$(cat "$brightness")
++        case "$value" in ''|*[!0-9]*) fail "invalid brightness" ;; esac
++        if [ "$value" -gt 0 ]; then printf '%s\n' "$value" > "$save"; fi
++        set_display 1
++        echo 0 > "$brightness"
++        ;;
++    post)
++        value=$(cat "$save" 2>/dev/null || echo 102)
++        case "$value" in ''|0|*[!0-9]*) value=102 ;; esac
++        max=$(cat "${brightness%/*}/max_brightness")
++        case "$max" in ''|0|*[!0-9]*) fail "invalid max brightness" ;; esac
++        if [ "$value" -gt "$max" ]; then value=$max; fi
++        set_display 0
++        printf '%s\n' "$value" > "$brightness"
++        ;;
+ esac
+-exit 0
+diff --git a/overlay/usr/libexec/tb330xu-android-hal.sh b/overlay/usr/libexec/tb330xu-android-hal.sh
+index d7e01a6..afcbeb2 100755
+--- a/overlay/usr/libexec/tb330xu-android-hal.sh
++++ b/overlay/usr/libexec/tb330xu-android-hal.sh
+@@ -1,22 +1,36 @@
+ #!/bin/bash
+ set -euo pipefail
+ 
++fail() { echo "TB330XU HAL: $*" >&2; exit 1; }
++require_binary() { [[ -x "$1" ]] || fail "missing mandatory $1"; }
++if [[ ! -x /usr/local/libexec/rediska-android-property-service ||
++      ! -r /usr/lib/tb330fu/rediska/librediska-no-selinux-xattr.so ||
++      ( ! -r /usr/lib/tb330fu/rediska/property_info &&
++        ! -x /usr/local/libexec/rediska-property-info-gen ) ]]; then
++    fail "missing mandatory Rediska property service, preload library or property metadata/generator"
++fi
++
+ LOGDIR=/run/tb330-hal
+ mkdir -p "$LOGDIR" /run/tb330fu/rediska-genuine-area /dev/__properties__ /dev/socket /run/tb330fu-camera \
+          /apex/com.android.runtime /apex/com.android.i18n /apex/com.android.vndk.v33 /usr/lib/tb330fu/apex \
+          /linkerconfig /data/camera /data/vendor/camera /data/vendor/camera_dump /data/vendor/shading_otp /data/vendor/flash
+-chmod 0777 /data/camera /data/vendor/camera /data/vendor/camera_dump /data/vendor/shading_otp /data/vendor/flash
++restrict_devices() {
++    local dev
++    for dev; do
++        [[ -c $dev && ! -L $dev ]] || continue
++        chgrp video "$dev"
++        chmod 0660 "$dev"
++    done
++}
++install -d -g video -m 0770 /data/camera /data/vendor/camera /data/vendor/camera_dump /data/vendor/shading_otp /data/vendor/flash
+ 
+ for _i in $(seq 1 30); do [ -d /mnt/android/system_a/system/lib64 ] && [ -d /mnt/android/vendor_a/lib64 ] && break; sleep 0.5; done
+-# 0. Load stock Android SELinux policy in PERMISSIVE mode (enforce=0)
+-if [ -d /sys/fs/selinux ] || mount -t selinuxfs selinuxfs /sys/fs/selinux 2>/dev/null; then
+-    mountpoint -q /sys/fs/selinux || mount -t selinuxfs selinuxfs /sys/fs/selinux 2>/dev/null || true
+-    if [ -r /mnt/android/vendor_a/etc/selinux/precompiled_sepolicy ] && [ ! -f /run/tb330-hal/sepolicy.loaded ]; then
+-        python3 -c 'open("/sys/fs/selinux/load","wb").write(open("/mnt/android/vendor_a/etc/selinux/precompiled_sepolicy","rb").read()); open("/sys/fs/selinux/enforce","w").write("0")' && touch /run/tb330-hal/sepolicy.loaded || true
+-    fi
+-    [ -w /sys/fs/selinux/enforce ] && echo 0 > /sys/fs/selinux/enforce 2>/dev/null || true
+-fi
+-
++/usr/libexec/tb330xu-android-layout.sh
++require_binary /mnt/android/system_a/system/bin/servicemanager
++require_binary /system_ext/bin/hwservicemanager
++for optional in /vendor/bin/vndservicemanager /system_ext/bin/hw/android.hidl.allocator@1.0-service /vendor/bin/hw/android.hardware.graphics.allocator-V2-service-mediatek; do
++    [[ -x "$optional" ]] || echo "TB330XU HAL: optional $optional unavailable" >&2
++done
+ # 1. Mount Android APEXes (runtime, i18n, vndk.v33)
+ for pair in "com.android.runtime:/mnt/android/system_a/system/apex/com.android.runtime.apex" \
+             "com.android.i18n:/mnt/android/system_a/system/apex/com.android.i18n.apex" \
+@@ -25,35 +39,25 @@ for pair in "com.android.runtime:/mnt/android/system_a/system/apex/com.android.r
+     if [ ! -f "/usr/lib/tb330fu/apex/$a.img" ] && [ -f "$src" ]; then
+         python3 -c "import zipfile; z=zipfile.ZipFile('$src'); open('/usr/lib/tb330fu/apex/$a.img','wb').write(z.read('apex_payload.img'))"
+     fi
+-    if [ -f "/usr/lib/tb330fu/apex/$a.img" ]; then
+-        mountpoint -q "/apex/$a" || mount -o ro,loop "/usr/lib/tb330fu/apex/$a.img" "/apex/$a"
++    if [ ! -s "/usr/lib/tb330fu/apex/$a.img" ]; then
++        fail "missing mandatory APEX $a"
+     fi
+-done
+-
+-# Bind-mount /system/lib64 and /vendor subdirs so linkerconfig realpath checks pass
+-if [ -L /system/lib64 ]; then rm -f /system/lib64; mkdir -p /system/lib64; fi
+-mountpoint -q /system/lib64 || mount --bind /mnt/android/system_a/system/lib64 /system/lib64
+-for d in etc framework system_ext; do
+-    [ -e "/system/$d" ] || [ ! -e "/mnt/android/system_a/system/$d" ] || ln -s "/mnt/android/system_a/system/$d" "/system/$d"
+-done
+-[ -e /system_ext ] || ln -s /mnt/android/system_a/system/system_ext /system_ext
+-for d in bin etc lib lib64 odm overlay; do
+-    if [ -L "/vendor/$d" ]; then rm -f "/vendor/$d"; mkdir -p "/vendor/$d"; fi
+-    mkdir -p "/vendor/$d"
+-    mountpoint -q "/vendor/$d" || mount --bind "/mnt/android/vendor_a/$d" "/vendor/$d"
++    mountpoint -q "/apex/$a" || mount -o ro,loop "/usr/lib/tb330fu/apex/$a.img" "/apex/$a"
+ done
+ 
+ # 2. Generate /linkerconfig/ld.config.txt with i18n/runtime in system search path
+ LINKER=/apex/com.android.runtime/bin/linker64
++require_binary "$LINKER"
++require_binary /apex/com.android.runtime/bin/linkerconfig
+ env ANDROID_ROOT=/system LD_LIBRARY_PATH=/system/lib64:/apex/com.android.runtime/lib64 \
+-    "$LINKER" /apex/com.android.runtime/bin/linkerconfig --target /linkerconfig >/dev/null 2>&1 || true
++    "$LINKER" /apex/com.android.runtime/bin/linkerconfig --target /linkerconfig || fail "linker configuration failed"
+ sed -i 's|namespace.system.search.paths = /system/${LIB}|namespace.system.search.paths = /system/${LIB}:/apex/com.android.i18n/${LIB}:/apex/com.android.runtime/${LIB}|g' /linkerconfig/ld.config.txt
+ 
+ # 3. Mount binderfs and create binder, hwbinder, vndbinder
+ mkdir -p /dev/binderfs
+ mountpoint -q /dev/binderfs || mount -t binder binder /dev/binderfs
+ python3 - <<'PY'
+-import fcntl, os
++import fcntl, grp, os
+ BINDER_CTL_ADD = 0xc1046201
+ fd = os.open("/dev/binderfs/binder-control", os.O_RDONLY)
+ for name in ("binder", "hwbinder", "vndbinder"):
+@@ -65,7 +69,8 @@ for name in ("binder", "hwbinder", "vndbinder"):
+             fcntl.ioctl(fd, BINDER_CTL_ADD, buf)
+         except FileExistsError:
+             pass
+-    os.chmod(p, 0o666)
++    os.chown(p, 0, grp.getgrnam("video").gr_gid)
++    os.chmod(p, 0o660)
+     link = f"/dev/{name}"
+     if not os.path.exists(link):
+         os.symlink(p, link)
+@@ -83,18 +88,16 @@ SENV=(
+ )
+ mkdir -p /run/tb330-hal/data
+ 
+-if [ ! -f /usr/lib/tb330fu/rediska/property_info ]; then
++if [ ! -s /usr/lib/tb330fu/rediska/property_info ]; then
+     env "${SENV[@]}" /usr/local/libexec/rediska-property-info-gen /usr/lib/tb330fu/rediska/property_info \
+         /mnt/android/system_a/system/etc/selinux/plat_property_contexts \
+         /mnt/android/vendor_a/etc/selinux/vendor_property_contexts
+ fi
+ 
+-for pat in '[s]ervicemanager' '[h]wservicemanager' '[v]ndservicemanager' '[a]llocator-V2' '[h]idl.allocator' '[s]ensors-service.multihal' '[c]amerahalserver' '[t]b330fu-sensor-iio-producer' '[t]b330fu-camera-daemon'; do
+-    pkill -9 -f "$pat" 2>/dev/null || true
+-done
+-systemctl stop tb330xu-rediska-prop.service 2>/dev/null || true
+-sleep 0.4
+-
++# The unit cgroup owns its children. Never kill unrelated Android runtimes.
++if systemctl is-active --quiet tb330xu-rediska-prop.service; then
++    fail "Rediska already active before HAL initialization"
++fi
+ mountpoint -q /dev/__properties__ || mount --bind /run/tb330fu/rediska-genuine-area /dev/__properties__
+ rm -f /dev/__properties__/properties_serial /dev/__properties__/property_info /dev/socket/property_service
+ find /dev/__properties__ -maxdepth 1 -type f -name 'u:*' -delete 2>/dev/null || true
+@@ -112,11 +115,14 @@ SEED=/run/tb330-hal/props.seed
+ } > "$SEED"
+ 
+ systemctl start tb330xu-rediska-prop.service
++systemctl is-active --quiet tb330xu-rediska-prop.service || fail "Rediska failed to start"
+ sleep 0.5
+ 
+ # 4. Start Binder service managers (all via linkerconfig!)
+ env "${AENV[@]}" "$LINKER" /mnt/android/system_a/system/bin/servicemanager >"$LOGDIR/servicemanager.log" 2>&1 &
++servicemanager_pid=$!
+ env "${AENV[@]}" "$LINKER" /system_ext/bin/hwservicemanager >"$LOGDIR/hwservicemanager.log" 2>&1 &
++hwservicemanager_pid=$!
+ [ -x /vendor/bin/vndservicemanager ] && env "${AENV[@]}" "$LINKER" /vendor/bin/vndservicemanager /dev/vndbinder >"$LOGDIR/vndservicemanager.log" 2>&1 &
+ sleep 1
+ 
+@@ -127,27 +133,37 @@ sleep 1
+ 
+ # 6. Start Sensors HAL + IIO producer
+ if [ -e /dev/m_acc_misc ] || [ -e /dev/scp ]; then
+-    chmod 0666 /dev/m_* /dev/nanohub* /dev/scp 2>/dev/null || true
+-    if [ -x /vendor/bin/hw/android.hardware.sensors-service.multihal ]; then
+-        env "${AENV[@]}" "$LINKER" /vendor/bin/hw/android.hardware.sensors-service.multihal >"$LOGDIR/sensors-hal.log" 2>&1 &
+-        sleep 2
+-        if [ -c /dev/tb330fu-sensor-feed ]; then
+-            env "${SENV[@]}" "$LINKER" /usr/local/libexec/tb330fu-sensor-iio-producer >"$LOGDIR/sensor-producer.log" 2>&1 &
+-            systemctl restart iio-sensor-proxy 2>/dev/null || true
+-        fi
+-    fi
++    restrict_devices /dev/m_* /dev/nanohub* /dev/scp
++    require_binary /vendor/bin/hw/android.hardware.sensors-service.multihal
++    env "${AENV[@]}" "$LINKER" /vendor/bin/hw/android.hardware.sensors-service.multihal >"$LOGDIR/sensors-hal.log" 2>&1 &
++    sensors_pid=$!
++    sleep 2
++    [ -c /dev/tb330fu-sensor-feed ] || fail "missing sensors device"
++    require_binary /usr/local/libexec/tb330fu-sensor-iio-producer
++    env "${SENV[@]}" "$LINKER" /usr/local/libexec/tb330fu-sensor-iio-producer >"$LOGDIR/sensor-producer.log" 2>&1 &
++    producer_pid=$!
++    systemctl start iio-sensor-proxy
++else
++    echo "TB330XU HAL: optional sensors hardware absent, skipping" >&2
+ fi
+ 
+ # 7. Start Camera HAL + Camera3-to-V4L2 daemon
+ if [ -e /dev/camera-isp ]; then
+-    chmod 0666 /dev/camera-isp /dev/kd_camera_hw /dev/camera-dpe /dev/camera-fdvt /dev/camera-mem /dev/ccu /dev/mtk_mdp /dev/flashlight /dev/dma_heap/* /dev/video10 /dev/video11 2>/dev/null || true
+-    if [ -x /vendor/bin/hw/camerahalserver ]; then
+-        env "${AENV[@]}" "$LINKER" /vendor/bin/hw/camerahalserver >"$LOGDIR/camerahalserver.log" 2>&1 &
+-        sleep 4
+-        if [ -e /dev/video-rear ]; then
+-            env "${SENV[@]}" "$LINKER" /usr/local/lib/tb330fu/tb330fu-camera-daemon >"$LOGDIR/camera-daemon.log" 2>&1 &
+-        fi
+-    fi
++    restrict_devices /dev/camera-isp /dev/kd_camera_hw /dev/camera-dpe /dev/camera-fdvt /dev/camera-mem /dev/ccu /dev/mtk_mdp /dev/flashlight /dev/dma_heap/* /dev/video10 /dev/video11
++    require_binary /vendor/bin/hw/camerahalserver
++    env "${AENV[@]}" "$LINKER" /vendor/bin/hw/camerahalserver >"$LOGDIR/camerahalserver.log" 2>&1 &
++    camera_pid=$!
++    sleep 4
++    [ -e /dev/video-rear ] || fail "missing camera device"
++    require_binary /usr/local/lib/tb330fu/tb330fu-camera-daemon
++    env "${SENV[@]}" "$LINKER" /usr/local/lib/tb330fu/tb330fu-camera-daemon >"$LOGDIR/camera-daemon.log" 2>&1 &
++    daemon_pid=$!
++else
++    echo "TB330XU HAL: optional camera hardware absent, skipping" >&2
+ fi
+ 
++sleep 1
++for pid in "$servicemanager_pid" "$hwservicemanager_pid" "${sensors_pid:-}" "${producer_pid:-}" "${camera_pid:-}" "${daemon_pid:-}"; do
++    [[ -z "$pid" ]] || kill -0 "$pid" || fail "HAL process $pid exited"
++done
+ echo "TB330XU_ANDROID_HAL_STARTED"
+diff --git a/overlay/usr/libexec/tb330xu-hw-extras.sh b/overlay/usr/libexec/tb330xu-hw-extras.sh
+index 69f5740..88bdacb 100755
+--- a/overlay/usr/libexec/tb330xu-hw-extras.sh
++++ b/overlay/usr/libexec/tb330xu-hw-extras.sh
+@@ -1,10 +1,11 @@
+ #!/bin/bash
+-set -u
++set -euo pipefail
++fail() { echo "TB330XU HW-EXTRAS: $*" >&2; exit 1; }
+ K() { echo "TB330XU HW-EXTRAS: $*" > /dev/kmsg; echo "$*"; }
+ 
+ # Mount vendor_dlkm_a read-only from super if not already mounted
+ if [ ! -d /mnt/android/vendor_dlkm_a/lib/modules ]; then
+-    python3 - <<'PY' || true
++    python3 - <<'PY'
+ import os, struct, subprocess
+ f = open("/dev/block/by-name/super", "rb")
+ f.seek(12288); h = f.read(256)
+@@ -26,24 +27,22 @@ PY
+ fi
+ 
+ VD="/mnt/android/vendor_dlkm_a/lib/modules"
+-load_vd() {
+-    local m="$1"
+-    local k="${m//-/_}"
+-    grep -q "^${k} " /proc/modules && return 0
+-    if [ -f "$VD/$m.ko" ]; then
+-        if insmod "$VD/$m.ko" 2>/dev/null; then
+-            K "loaded $m"
+-        else
+-            K "WARN: failed to load $m"
+-        fi
+-    fi
++load_module() {
++    local name=$1 file=$2
++    shift 2
++    [[ ! -d /sys/module/${name//-/_} ]] || return 0
++    [[ -s "$file" ]] || fail "missing mandatory module $file"
++    insmod "$file" "$@" || fail "insmod failed for $name"
++    K "loaded $name"
+ }
++load_vd() { load_module "$1" "$VD/$1.ko"; }
++M=/usr/lib/tb330fu/modules
+ 
+ # 1. Sensors stack
+ for m in mtk-dvfsrc-helper scp sensorHub hwmon accel_common accelhub alsps_common alspshub gyro_common gyrohub fusion situation step_counter stepsignhub sensor_list sensor_probe; do
+     load_vd "$m"
+ done
+-grep -q "^tb330fu_iio " /proc/modules || insmod /usr/lib/tb330fu/modules/tb330fu_iio.ko || true
++load_module tb330fu_iio "$M/tb330fu_iio.ko"
+ 
+ # 2. Camera ISP + MDP + GenieZone (mdp_drv_mt6768 MUST load before camera_isp_4_t!)
+ for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap cmdq-sec-drv mdp_drv_mt6768 \
+@@ -53,9 +52,7 @@ for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap
+ done
+ 
+ # 3. V4L2 loopback devices
+-if ! grep -q "^v4l2loopback " /proc/modules; then
+-    insmod /usr/lib/tb330fu/modules/v4l2loopback-tb330fu.ko devices=2 video_nr=10,11 max_buffers=4 max_openers=3 || true
+-fi
++load_module v4l2loopback "$M/v4l2loopback-tb330fu.ko" devices=2 video_nr=10,11 max_buffers=4 max_openers=3
+ [ -e /dev/video10 ] && ln -sf /dev/video10 /dev/video-rear
+ [ -e /dev/video11 ] && ln -sf /dev/video11 /dev/video-front
+ if [ -x /usr/bin/v4l2-ctl ]; then
+@@ -67,11 +64,12 @@ if [ -x /usr/bin/v4l2-ctl ]; then
+ fi
+ 
+ # 4. Safe /proc/ged metadata shim for gralloc/allocator-V2 & cameras
+-if ! grep -q "^tb330xu_ged_ge " /proc/modules && [ -f /usr/lib/tb330fu/modules/tb330xu_ged_ge.ko ]; then
+-    insmod /usr/lib/tb330fu/modules/tb330xu_ged_ge.ko || true
+-fi
+-# 5. Standard /sys/class/backlight bridge for GNOME brightness slider
+-if ! grep -q "^tb330xu_backlight " /proc/modules && [ -f /usr/lib/tb330fu/modules/tb330xu_backlight.ko ]; then
+-    insmod /usr/lib/tb330fu/modules/tb330xu_backlight.ko || true
+-fi
+-exit 0
++load_module tb330xu_ged_ge "$M/tb330xu_ged_ge.ko"
++# Native DRM has its own backlight driver.
++TB_DRM_MODE=$(awk -v key="TB_DRM_MODE=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
++    END { if (n != 1) exit 1; print value }' /etc/default/tb330xu) || fail "missing or duplicate TB_DRM_MODE"
++case "$TB_DRM_MODE" in
++    simpledrm) load_module tb330xu_backlight "$M/tb330xu_backlight.ko" ;;
++    mdrm) ;;
++    *) fail "invalid TB_DRM_MODE" ;;
++esac
+diff --git a/overlay/usr/libexec/tb330xu-modem-setup.py b/overlay/usr/libexec/tb330xu-modem-setup.py
+index 8d91d95..77131c3 100755
+--- a/overlay/usr/libexec/tb330xu-modem-setup.py
++++ b/overlay/usr/libexec/tb330xu-modem-setup.py
+@@ -1,11 +1,17 @@
+ #!/usr/bin/env python3
+ """
+ Read-only Android LP (super) parser + safe overlayfs mounter for TB330XU LTE modem.
+-Mounts system_a & vendor_a read-only, symlinks /system and /vendor,
++Mounts system_a & vendor_a read-only,
+ and mounts nvdata/protect1/protect2/nvcfg with read-only lower + tmpfs upper
+ so eMMC NVRAM/calibration partitions are NEVER written to.
+ """
+-import os, struct, subprocess, sys
++from pathlib import Path
++from typing import NamedTuple
++import os
++import re
++import stat
++import struct
++import subprocess
+ 
+ SUPER = "/dev/block/by-name/super"
+ LP_GEOMETRY_OFFSET = 4096
+@@ -21,13 +27,13 @@ def parse_super(path):
+         f.seek(LP_GEOMETRY_OFFSET)
+         geom = f.read(52)
+         magic, struct_size = struct.unpack_from("<II", geom, 0)
+-        assert magic == LP_GEOMETRY_MAGIC, f"bad geometry magic {hex(magic)}"
++        require(magic == LP_GEOMETRY_MAGIC, f"bad geometry magic {hex(magic)}")
+         metadata_max_size, metadata_slot_count, logical_block_size = struct.unpack_from("<III", geom, 40)
+         # Primary metadata starts at 4096 + 4096*2 = 12288 (0x3000)
+         f.seek(12288)
+         hdr = f.read(256)
+         h_magic, maj, min_, h_size = struct.unpack_from("<IHHI", hdr, 0)
+-        assert h_magic == LP_METADATA_HEADER_MAGIC, f"bad hdr magic {hex(h_magic)}"
++        require(h_magic == LP_METADATA_HEADER_MAGIC, f"bad hdr magic {hex(h_magic)}")
+         # Table descriptors start at offset 80 in LpMetadataHeader
+         # Each descriptor: offset (u32), num_entries (u32), entry_size (u32)
+         part_off, part_num, part_esize = struct.unpack_from("<III", hdr, 80)
+@@ -48,86 +54,204 @@ def parse_super(path):
+             parts[name] = extents[first_ext:first_ext + num_ext]
+         return parts
+ 
+-parts = parse_super(SUPER)
+-print("Found logical partitions:", sorted(parts.keys()))
+-
+-for name in ("system_a", "vendor_a"):
+-    assert name in parts, f"{name} not found in super"
+-    exts = parts[name]
+-    print(f"  {name}: {len(exts)} extent(s): {exts}")
+-    mnt = f"/mnt/android/{name}"
+-    os.makedirs(mnt, exist_ok=True)
+-    if os.path.ismount(mnt):
+-        continue
+-    if len(exts) == 1 and exts[0][1] == 0:
+-        num_sec, _, start_sec, _ = exts[0]
+-        off = start_sec * 512
+-        sz = num_sec * 512
+-        # Try ext4 then erofs
+-        r = run(["mount", "-o", f"ro,loop,offset={off},sizelimit={sz}", SUPER, mnt], check=False)
+-        if r.returncode != 0:
+-            run(["mount", "-t", "erofs", "-o", f"ro,loop,offset={off},sizelimit={sz}", SUPER, mnt])
++
++class Mount(NamedTuple):
++    device: str
++    root: str
++    path: str
++    options: set
++    fs: str
++    source: str
++    super_options: set
++
++
++def require(ok, message):
++    if not ok:
++        raise RuntimeError(message)
++
++
++def mounts():
++    def decode(value):
++        return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), value)
++
++    result = []
++    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as info:
++        for line in info:
++            left, right = line.rstrip("\n").split(" - ", 1)
++            fields = left.split()
++            fs, source, options = right.split()
++            result.append(Mount(fields[2], decode(fields[3]), decode(fields[4]),
++                                set(fields[5].split(",")), fs, decode(source),
++                                {decode(opt) for opt in options.split(",")}))
++    return result
++
++
++def exact(path):
++    rows = mounts()
++    matches = [row for row in rows if row.path == path]
++    require(len(matches) <= 1 and not any(row.path.startswith(path + "/") for row in rows),
++            f"stacked or nested mounts at {path}")
++    return matches[0] if matches else None
++
++
++def directory(path):
++    require(os.path.realpath(path) == path, f"symlink in {path}")
++    os.makedirs(path, exist_ok=True)
++
++
++def device_id(path):
++    info = os.stat(path)
++    require(stat.S_ISBLK(info.st_mode), f"expected block device: {path}")
++    return f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
++
++
++def check_lower(row, expected, source):
++    require(row.root == "/" and expected == row.device == source,
++            f"wrong block device at {row.path}, expected {expected}")
++    require(all("ro" in flags and "rw" not in flags for flags in (row.options, row.super_options)),
++            f"{row.path} is not read-only")
++    # ext4 reports the noload flag as norecovery on some kernels.
++    require(row.fs == "ext4" and row.super_options & {"noload", "norecovery"},
++            f"journal replay not disabled on {row.path}")
++
++
++def verify_lower(row, device):
++    require(row is not None, f"missing lower mount for {device}")
++    check_lower(row, device_id(device), device_id(row.source))
++
++
++def verify_tmpfs(rows, upper, work):
++    run = [r for r in rows if r.path == "/run"]
++    require(len(run) == 1 and run[0].fs == "tmpfs" and run[0].root == "/"
++            and "rw" in run[0].options, "expected writable tmpfs at /run")
++    for path in (upper, work):
++        require(os.path.realpath(path) == path and not any(
++            r.path.startswith("/run/") and (path == r.path or path.startswith(r.path + "/")
++                                            or r.path.startswith(path + "/")) for r in rows),
++            f"unsafe tmpfs path {path}")
++
++
++def verify_overlay(row, lower, upper, work):
++    require(row and row.fs == "overlay" and row.root == "/" and "rw" in row.options,
++            f"missing writable overlay on {lower}")
++    for key, path in (("lowerdir", lower), ("upperdir", upper), ("workdir", work)):
++        values = {opt for opt in row.super_options if opt.startswith(key + "=")}
++        require(values == {f"{key}={path}"}, f"wrong {key} on {row.path}")
++
++
++def mount_calibration(part, mname):
++    device = f"/dev/block/by-name/{part}"
++    lower = f"/mnt/vendor_ro/{mname}"
++    upper = f"/run/modem_ovl/{mname}/upper"
++    work = f"/run/modem_ovl/{mname}/work"
++    dest = f"/mnt/vendor/{mname}"
++    verify_tmpfs(mounts(), upper, work)
++    for path in (lower, dest, upper, work):
++        require(os.path.realpath(path) == path, f"symlink in {path}")
++    if not exact(lower):
++        require(not exact(dest), f"existing overlay without lower at {dest}")
++        directory(lower)
++        run(["mount", "-t", "ext4", "-o", "ro,noload", device, lower])
++    verify_lower(exact(lower), device)
++    if not exact(dest):
++        for path in (upper, work, dest):
++            directory(path)
++        verify_tmpfs(mounts(), upper, work)
++        run(["mount", "-t", "overlay", "overlay", "-o",
++             f"lowerdir={lower},upperdir={upper},workdir={work}", dest])
++    verify_overlay(exact(dest), lower, upper, work)
++    verify_lower(exact(lower), device)
++    verify_tmpfs(mounts(), upper, work)
++
++
++def verify_logical(path, extents):
++    row = exact(path)
++    require(row and row.root == "/" and device_id(row.source) == row.device,
++            f"wrong logical mount at {path}")
++    if row.fs == "erofs":
++        require("ro" in row.options and "ro" in row.super_options, f"writable EROFS {path}")
+     else:
+-        # Build dmsetup linear table
+-        lines = []
+-        cur = 0
+-        for num_sec, ttype, tdata, _ in exts:
+-            if ttype == 0:
+-                lines.append(f"{cur} {num_sec} linear {SUPER} {tdata}")
+-            else:
+-                lines.append(f"{cur} {num_sec} zero")
+-            cur += num_sec
+-        dm = f"and_{name}"
+-        subprocess.run(["dmsetup", "remove", dm], stderr=subprocess.DEVNULL)
+-        p = subprocess.Popen(["dmsetup", "create", "--readonly", "--noudevsync", dm], stdin=subprocess.PIPE, text=True)
+-        p.communicate("\n".join(lines) + "\n")
+-        assert p.returncode == 0, f"dmsetup create {dm} failed"
+-        dev = None
+-        for entry in sorted(os.listdir("/sys/block")):
+-            if entry.startswith("dm-"):
+-                try:
+-                    if open(f"/sys/block/{entry}/dm/name").read().strip() == dm:
+-                        dev = f"/dev/{entry}"
+-                        break
+-                except OSError:
+-                    pass
+-        assert dev, f"dm device for {dm} not found"
+-        r = run(["mount", "-o", "ro", dev, mnt], check=False)
+-        if r.returncode != 0:
+-            run(["mount", "-t", "erofs", "-o", "ro", dev, mnt])
+-
+-# Symlink /system and /vendor (Ubuntu does not use these paths)
+-sys_root = "/mnt/android/system_a/system" if os.path.isdir("/mnt/android/system_a/system") else "/mnt/android/system_a"
+-for link, target in [("/system", sys_root), ("/vendor", "/mnt/android/vendor_a")]:
+-    if os.path.islink(link):
+-        os.unlink(link)
+-    if not os.path.exists(link):
+-        os.symlink(target, link)
+-
+-# Safe read-only + tmpfs overlay for nvdata, protect1, protect2, nvcfg
+-nv_map = [
+-    ("nvdata", "nvdata"),
+-    ("protect1", "protect_f"),
+-    ("protect2", "protect_s"),
+-    ("nvcfg", "nvcfg"),
+-]
+-for part, mname in nv_map:
+-    ro_dir = f"/mnt/vendor_ro/{mname}"
+-    up_dir = f"/run/modem_ovl/{mname}/upper"
+-    wk_dir = f"/run/modem_ovl/{mname}/work"
+-    dst_dir = f"/mnt/vendor/{mname}"
+-    for d in (ro_dir, up_dir, wk_dir, dst_dir):
+-        os.makedirs(d, exist_ok=True)
+-    if not os.path.ismount(ro_dir):
+-        run(["mount", "-o", "ro,noload", f"/dev/block/by-name/{part}", ro_dir])
+-    if not os.path.ismount(dst_dir):
+-        run(["mount", "-t", "overlay", "overlay",
+-             "-o", f"lowerdir={ro_dir},upperdir={up_dir},workdir={wk_dir}", dst_dir])
+-
+-for d in ("/mnt/vendor/nvdata/md", "/mnt/vendor/nvdata/md_cmn", "/data/vendor/mdlpm", "/data/vendor_de/md", "/dev/radio"):
+-    os.makedirs(d, exist_ok=True)
+-
+-print("ALL_READY!")
+-print("linker64:", os.path.exists("/system/bin/linker64"))
+-print("ccci_mdinit:", os.path.exists("/vendor/bin/ccci_mdinit"))
+-print("ccci_rpcd:", os.path.exists("/vendor/bin/ccci_rpcd"))
++        verify_lower(row, row.source)
++    block = Path("/sys/dev/block") / row.device
++    if len(extents) == 1 and extents[0][1] == 0:
++        size, _, offset, _ = extents[0]
++        loop = block / "loop"
++        require(device_id((loop / "backing_file").read_text().strip()) == device_id(SUPER)
++                and int((loop / "offset").read_text()) == offset * 512
++                and int((loop / "sizelimit").read_text()) == size * 512, f"wrong loop for {path}")
++    else:
++        table = subprocess.check_output(["dmsetup", "table", row.source], text=True)
++        expected = []
++        cursor = 0
++        for size, kind, start, _ in extents:
++            target = f"linear {device_id(SUPER)} {start}" if kind == 0 else "zero"
++            expected.append(f"{cursor} {size} {target}".split())
++            cursor += size
++        require([line.split() for line in table.splitlines()] == expected, f"wrong dm table for {path}")
++
++
++def main():
++    parts = parse_super(SUPER)
++    print("Found logical partitions:", sorted(parts.keys()))
++
++    for name in ("system_a", "vendor_a"):
++        require(name in parts, f"{name} not found in super")
++        exts = parts[name]
++        require(exts and all(size > 0 and kind in (0, 1) and source == 0
++                             for size, kind, start, source in exts), f"unsupported LP extents for {name}")
++        print(f"  {name}: {len(exts)} extent(s): {exts}")
++        mnt = f"/mnt/android/{name}"
++        directory(mnt)
++        if exact(mnt):
++            verify_logical(mnt, exts)
++            continue
++        if len(exts) == 1 and exts[0][1] == 0:
++            num_sec, _, start_sec, _ = exts[0]
++            off = start_sec * 512
++            sz = num_sec * 512
++            # Try ext4 then erofs
++            r = run(["mount", "-t", "ext4", "-o", f"ro,noload,loop,offset={off},sizelimit={sz}", SUPER, mnt], check=False)
++            if r.returncode != 0:
++                run(["mount", "-t", "erofs", "-o", f"ro,loop,offset={off},sizelimit={sz}", SUPER, mnt])
++        else:
++            # Build dmsetup linear table
++            lines = []
++            cur = 0
++            for num_sec, ttype, tdata, _ in exts:
++                if ttype == 0:
++                    lines.append(f"{cur} {num_sec} linear {SUPER} {tdata}")
++                else:
++                    lines.append(f"{cur} {num_sec} zero")
++                cur += num_sec
++            dm = f"and_{name}"
++            subprocess.run(["dmsetup", "remove", dm], stderr=subprocess.DEVNULL)
++            p = subprocess.Popen(["dmsetup", "create", "--readonly", "--noudevsync", dm], stdin=subprocess.PIPE, text=True)
++            p.communicate("\n".join(lines) + "\n")
++            require(p.returncode == 0, f"dmsetup create {dm} failed")
++            dev = None
++            for entry in sorted(os.listdir("/sys/block")):
++                if entry.startswith("dm-"):
++                    try:
++                        if open(f"/sys/block/{entry}/dm/name").read().strip() == dm:
++                            dev = f"/dev/{entry}"
++                            break
++                    except OSError:
++                        pass
++            require(dev, f"dm device for {dm} not found")
++            r = run(["mount", "-t", "ext4", "-o", "ro,noload", dev, mnt], check=False)
++            if r.returncode != 0:
++                run(["mount", "-t", "erofs", "-o", "ro", dev, mnt])
++        verify_logical(mnt, exts)
++
++    for part, name in (("nvdata", "nvdata"), ("protect1", "protect_f"),
++                       ("protect2", "protect_s"), ("nvcfg", "nvcfg")):
++        mount_calibration(part, name)
++
++    for path in ("/mnt/vendor/nvdata/md", "/mnt/vendor/nvdata/md_cmn",
++                 "/data/vendor/mdlpm", "/data/vendor_de/md", "/dev/radio"):
++        directory(path)
++    print("ALL_READY!")
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/overlay/usr/libexec/tb330xu-modem.sh b/overlay/usr/libexec/tb330xu-modem.sh
+index e7346fa..44830b7 100644
+--- a/overlay/usr/libexec/tb330xu-modem.sh
++++ b/overlay/usr/libexec/tb330xu-modem.sh
+@@ -1,52 +1,56 @@
+ #!/bin/bash
+ set -euo pipefail
+ 
++fail() { echo "TB330XU modem: $*" >&2; exit 1; }
+ M=/usr/lib/tb330fu/modem
+-MODS=(
+-    tb330xu_mdstub
+-    ccci_util_lib
+-    mt6577_auxadc
+-    ccci_auxadc
+-    rps_perf
+-    ccmni
+-    ccci_md_all
+-    ccci_ccif
+-    ccci_cldma
+-    clkbuf
+-    tb330xu_spmdeps
+-    mtk_dramc
+-    MTK_INTERNAL_SPM
+-    dvfsrc-opp-mt6768
+-    mtk-dvfsrc
+-    mtk-dvfsrc-start
+-)
+-
+-for m in "${MODS[@]}"; do
+-    base="${m//-/_}"
+-    if ! lsmod | awk '{print $1}' | grep -qx "$base"; then
+-        insmod "$M/$m.ko"
+-    fi
+-done
++# This exact list, including the stock dependencies, passed loadsim at image build.
++[[ -s "$M/order.txt" ]] || fail "missing modem load order"
++while IFS= read -r m; do
++    [[ "$m" =~ ^[[:alnum:]_-]+$ ]] || fail "invalid module name: $m"
++    [[ -s "$M/$m.ko" ]] || fail "missing mandatory module $M/$m.ko"
++    [[ -d "/sys/module/${m//-/_}" ]] || insmod "$M/$m.ko" || fail "insmod failed for $m"
++done < "$M/order.txt"
+ 
+ python3 /usr/libexec/tb330xu-modem-setup.py
+ 
+-if [ -L /system ]; then rm -f /system; fi
+-mkdir -p /system/bin
+-ln -sf /mnt/android/system_a/system/bin/bootstrap/linker64 /system/bin/linker64
+-ln -sfn /mnt/android/system_a/system/lib64 /system/lib64
++/usr/libexec/tb330xu-android-layout.sh
+ 
+-python3 - <<'PY'
+-d = bytearray(open("/mnt/android/vendor_a/bin/ccci_mdinit", "rb").read())
+-if d[0x2c074:0x2c078] == bytes.fromhex("00080054"):
+-    d[0x2c074:0x2c078] = bytes.fromhex("40000014")
+-open("/run/ccci_mdinit", "wb").write(d)
+-PY
+-chmod 755 /run/ccci_mdinit
++for binary in ccci_rpcd ccci_mdinit; do
++    [[ -x "/mnt/android/vendor_a/bin/$binary" ]] || fail "missing mandatory $binary"
++done
++
++python3 - <<'PYCODE'
++import hashlib
++import os
++from pathlib import Path
++import sys
++import tempfile
++
++data = bytearray(Path("/mnt/android/vendor_a/bin/ccci_mdinit").read_bytes())
++actual = hashlib.sha256(data).hexdigest()
++try:
++    expected = Path("/usr/lib/tb330fu/modem/ccci_mdinit.sha256").read_text().strip()
++except FileNotFoundError:
++    expected = ""
++if not expected or actual != expected:
++    sys.exit("ccci_mdinit SHA256 mismatch or missing build pin")
++elif data[0x2c074:0x2c078] != bytes.fromhex("00080054"):
++    print("WARNING: ccci_mdinit instruction mismatch; using stock binary", file=sys.stderr)
++else:
++    data[0x2c074:0x2c078] = bytes.fromhex("40000014")
++with tempfile.NamedTemporaryFile(dir="/run", prefix=".ccci_mdinit.", delete=False) as temp:
++    path = Path(temp.name)
++    try:
++        temp.write(data)
++        temp.flush()
++        os.fchmod(temp.fileno(), 0o755)
++        path.replace("/run/ccci_mdinit")
++    finally:
++        path.unlink(missing_ok=True)
++PYCODE
+ 
+ P=/mnt/android/system_a/system/lib64:/mnt/android/system_a/system/lib64/bootstrap:/mnt/android/vendor_a/lib64
+-pkill -9 ccci_rpcd 2>/dev/null || true
+-pkill -9 ccci_mdinit 2>/dev/null || true
+-sleep 0.3
++# systemd stops the previous unit cgroup before a restart.
+ 
+ LD_LIBRARY_PATH="$P" /mnt/android/vendor_a/bin/ccci_rpcd 0 >/run/ccci_rpcd.log 2>&1 &
+ sleep 0.5
+@@ -54,8 +58,9 @@ LD_LIBRARY_PATH="$P" /run/ccci_mdinit 0 >/run/ccci_mdinit.log 2>&1 &
+ 
+ for _ in $(seq 1 30); do
+     if [ "$(cat /sys/kernel/ccci/boot 2>/dev/null || true)" = "md1:4" ]; then
++        [[ -c /dev/ttyC0 ]] || fail "md1:4 without /dev/ttyC0"
+         echo "TB330XU modem: READY (md1:4)"
+-        python3 - <<'PY' || true
++        python3 - <<'PY' || echo "TB330XU modem: optional AT configuration failed" >&2
+ import os, time
+ fd = os.open("/dev/ttyC0", os.O_RDWR | os.O_NONBLOCK)
+ for c in (b"ATE0\r\n", b"AT+CFUN=1\r\n"):
+@@ -68,5 +73,4 @@ PY
+     sleep 0.5
+ done
+ 
+-echo "TB330XU modem: warning: state=$(cat /sys/kernel/ccci/boot 2>/dev/null || true)"
+-exit 0
++fail "timed out waiting for md1:4 (state=$(cat /sys/kernel/ccci/boot 2>/dev/null || echo unavailable))"
+diff --git a/scripts/build-extra-modules.sh b/scripts/build-extra-modules.sh
+index 95e37c3..b33c7b2 100755
+--- a/scripts/build-extra-modules.sh
++++ b/scripts/build-extra-modules.sh
+@@ -1,15 +1,16 @@
+ #!/bin/bash
+ set -euo pipefail
+ 
+-cd /work/tb330fu-ubuntu
++PORT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
++FU_DIR="${TB_FU_ROOT:-$PORT_DIR/tb330fu-ubuntu}"
++cd "$FU_DIR"
+ . scripts/lib/common.sh
+ kbuild_env
+ 
+-OUT=/work/dist_xu/modules
++OUT="$TB_DIST/modules"
+ mkdir -p "$OUT"
+-BUILD=/tmp/xb
+-rm -rf "$BUILD"
+-mkdir -p "$BUILD"
++BUILD=$(mktemp -d "$TB_WORK/extra-modules.XXXXXXXX")
++trap 'rm -rf -- "$BUILD"' EXIT
+ 
+ build_mod() {
+     local name="$1"
+@@ -27,7 +28,7 @@ build_mod() {
+     )
+     [ -f "$bdir/m/$ko_in" ] || die "Missing built module: $bdir/m/$ko_in"
+     "$TB_CLANG/llvm-objcopy" --strip-debug "$bdir/m/$ko_in" "$bdir/$ko_in.stripped"
+-    python3 -I /work/tb330fu-ubuntu/scripts/patch-vermagic.py \
++    python3 -I "$FU_DIR/scripts/patch-vermagic.py" \
+         "$bdir/$ko_in.stripped" "$OUT/$ko_out" \
+         "$TB_KREL_BUILD" "$TB_KREL_TARGET" "$TB_VERMAGIC_FLAGS"
+     local vm
+@@ -37,45 +38,35 @@ build_mod() {
+     ls -la "$OUT/$ko_out"
+ }
+ 
+-# 1. tb330xu_spmdeps_v2.ko (6 stubs; omit mtk_enter_idle_state since mtk_cpuidle.ko exports it)
+-M1="$BUILD/tb330xu_spmdeps_v2/m"
+-mkdir -p "$M1"
+-python3 - <<'PY'
+-src = "/work/repo-publish/kernel-modules/spmdeps/tb330xu_spmdeps.c"
+-txt = open(src, "r").read()
+-old = """int mtk_enter_idle_state(int idx) { return 0; }
+-EXPORT_SYMBOL(mtk_enter_idle_state);
+-
+-"""
+-assert old in txt, "mtk_enter_idle_state block not found"
+-txt = txt.replace(old, "", 1)
+-txt = txt.replace("loaded 8 no-op stubs", "loaded 6 no-op stubs (no mtk_enter_idle_state)")
+-open("/tmp/xb/tb330xu_spmdeps_v2/m/tb330xu_spmdeps_v2.c", "w").write(txt)
+-PY
+-echo "obj-m += tb330xu_spmdeps_v2.o" > "$M1/Makefile"
+-build_mod tb330xu_spmdeps_v2 tb330xu_spmdeps_v2.ko tb330xu_spmdeps_v2.ko
++# Modem and audio use only stock providers selected by the rootfs loader check.
++for name in ged_ge backlight; do
++    module="tb330xu_$name"
++    mkdir -p "$BUILD/$module/m"
++    cp -a "$PORT_DIR/kernel-modules/$name/." "$BUILD/$module/m/"
++    build_mod "$module" "$module.ko" "$module.ko"
++done
+ 
+ # 2. tb330fu_iio.ko
+ M2="$BUILD/tb330fu_iio/m"
+ mkdir -p "$M2"
+-cp /work/build_work/upstream/nevedoma-zverushka/modules/tb330fu_iio/tb330fu_iio.c "$M2/"
+-cp /work/build_work/upstream/nevedoma-zverushka/modules/tb330fu_iio/Makefile "$M2/"
+-cp /work/build_work/upstream/nevedoma-zverushka/src/sensors/tb330fu_sensor_feed.h "$M2/"
++cp "$TB_UPSTREAM/modules/tb330fu_iio/tb330fu_iio.c" "$M2/"
++cp "$TB_UPSTREAM/modules/tb330fu_iio/Makefile" "$M2/"
++cp "$TB_UPSTREAM/src/sensors/tb330fu_sensor_feed.h" "$M2/"
+ sed -i 's|#include "../../src/sensors/tb330fu_sensor_feed.h"|#include "tb330fu_sensor_feed.h"|' "$M2/tb330fu_iio.c"
+ build_mod tb330fu_iio tb330fu_iio.ko tb330fu_iio.ko
+ 
+ # 3. v4l2loopback-tb330fu.ko
+ M3="$BUILD/v4l2loopback/m"
+ mkdir -p "$M3"
+-cp -a /work/build_work/upstream/nevedoma-zverushka/modules/v4l2loopback-tb330fu/. "$M3/"
++cp -a "$TB_UPSTREAM/modules/v4l2loopback-tb330fu/." "$M3/"
+ # Handle potential missing CRCs in extra.symvers if V4L2/dma-buf symbols need them
+ EXTRA3=""
+ if [ -f "$TB_KDATA/boot-debug/exports.json" ] && [ -n "${V4L2_EXTRA_SYMS:-}" ]; then
+-    python3 -I /work/tb330fu-ubuntu/scripts/kernel/make-extra-symvers.py \
++    python3 -I "$FU_DIR/scripts/kernel/make-extra-symvers.py" \
+         "$TB_KDATA/boot-debug/exports.json" "$BUILD/v4l2loopback/extra.symvers" $V4L2_EXTRA_SYMS
+     EXTRA3="KBUILD_EXTRA_SYMBOLS=$BUILD/v4l2loopback/extra.symvers"
+ fi
+ build_mod v4l2loopback v4l2loopback.ko v4l2loopback-tb330fu.ko "$EXTRA3"
+ 
+-echo "=== ALL 3 EXTRA MODULES BUILT OK ==="
+-sha256sum "$OUT/tb330xu_spmdeps_v2.ko" "$OUT/tb330fu_iio.ko" "$OUT/v4l2loopback-tb330fu.ko"
++echo "=== EXTRA MODULES BUILT OK ==="
++sha256sum "$OUT/tb330xu_ged_ge.ko" "$OUT/tb330xu_backlight.ko" "$OUT/tb330fu_iio.ko" "$OUT/v4l2loopback-tb330fu.ko"
+diff --git a/scripts/build-rootfs-tb330xu.sh b/scripts/build-rootfs-tb330xu.sh
+index b59dab6..c0d6643 100755
+--- a/scripts/build-rootfs-tb330xu.sh
++++ b/scripts/build-rootfs-tb330xu.sh
+@@ -5,7 +5,7 @@
+ # Includes all TB330XU live bring-up fixes:
+ #   - Extracts vendor firmware (vendor.img) and all vendor/system kernel modules
+ #     from vendor_dlkm.img, system_dlkm.img, and vendor_boot-debug.img (vr00)
+-#   - Compiles remaining 4 out-of-tree modules (shot, peek, spmstub, ppmtemp)
++#   - Compiles remaining modules (shot, peek, ppmtemp)
+ #   - Adds ubuntu user to the 'render' group (fixes /dev/dri/renderD128 access for Mali-G52 Panfrost!)
+ #   - Enables Novatek NT36523N touchscreen (NVTCapacitiveTouchScreen) in tb330fu-touchd & udev
+ #   - Installs tb330xu-stylus-fix.service + 91-lenovo-stylus.rules for Lenovo Tab Pen
+@@ -20,18 +20,35 @@ export TB_DIST="${TB_DIST:-/work/dist_xu}"
+ export TB_ROOT_LABEL="${TB_ROOT_LABEL:-TB330XU_UBUNTU}"
+ export TB_ROOT_UUID="${TB_ROOT_UUID:-7292ba20-d80a-45be-8002-000000000024}"
+ export TB_USER="${TB_USER:-ubuntu}"
+-export TB_PASSWORD="${TB_PASSWORD:-ubuntu}"
++export TB_PASSWORD="${TB_PASSWORD:-}"
++export TB_DRM_MODE="${TB_DRM_MODE:-simpledrm}"
++[[ $TB_USER =~ ^[a-z_][a-z0-9_-]*$ && $TB_USER != root ]] || { echo "Invalid TB_USER" >&2; exit 1; }
++[[ $TB_PASSWORD != ubuntu ]] || { echo "Refusing the default password" >&2; exit 1; }
++case $TB_DRM_MODE in simpledrm|mdrm) ;; *) echo "Invalid TB_DRM_MODE" >&2; exit 1 ;; esac
++case ${TB_REQUIRE_ANDROID_HAL:-0} in 0|1) ;; *) echo "Invalid TB_REQUIRE_ANDROID_HAL" >&2; exit 1 ;; esac
+ export TB_TZ="${TB_TZ:-UTC}"
+ 
+ PORT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+-cd /work/tb330fu-ubuntu
++cd "${TB_FU_ROOT:-$PORT_DIR/tb330fu-ubuntu}"
+ 
+-VEXT="$TB_WORK/vendor_extract"
+-rm -rf "$VEXT"
++. scripts/lib/common.sh
++rm -f "$TB_DIST/modules-verified.txt" "$TB_DIST/kernel-modules.tar"
++mkdir -p "$TB_WORK"
++VEXT=$(mktemp -d "$TB_WORK/vendor_extract.XXXXXXXX")
++cleanup() {
++    local status=$?
++    trap - EXIT
++    rm -rf -- "$VEXT" || { [ "$status" -ne 0 ] || status=1; }
++    exit "$status"
++}
++trap cleanup EXIT
++trap 'exit 130' INT
++trap 'exit 143' TERM
+ mkdir -p "$VEXT/vendor" "$VEXT/vendor_dlkm" "$VEXT/system_dlkm" "$VEXT/vr00" "$TB_DIST/modules"
+ 
+ extract_img() {
+-    local img="$1" out="$2" raw="$VEXT/$(basename "$img").raw"
++    local img="$1" out="$2" raw
++    raw="$VEXT/$(basename "$img").raw"
+     echo "== Extracting $img -> $out =="
+     if xxd -p -l 4 "$img" | grep -qi "3aff26ed"; then
+         simg2img "$img" "$raw"
+@@ -40,9 +57,9 @@ extract_img() {
+     fi
+     local ftype
+     ftype=$(file -b "$raw")
+-    if echo "$ftype" | grep -qi "EROFS"; then
++    if [[ $(xxd -p -s 1024 -l 4 "$raw") == e2e1f5e0 ]]; then
+         fsck.erofs --extract="$out" --overwrite "$raw"
+-    elif echo "$ftype" | grep -qi "ext[234]"; then
++    elif [[ $(xxd -p -s 1080 -l 2 "$raw") == 53ef ]]; then
+         debugfs -R "rdump / $out" "$raw" >/dev/null
+     else
+         echo "ERROR: unsupported image format for $img: $ftype" >&2
+@@ -65,32 +82,56 @@ ALL_KO="$VEXT/all_modules"
+ mkdir -p "$ALL_KO"
+ find "$VEXT/vr00" "$VEXT/system_dlkm" "$VEXT/vendor_dlkm" -name "*.ko" -exec cp -n {} "$ALL_KO/" \;
+ 
+-DLKM_MODS=$(find "$VEXT/vendor_dlkm" -type d -name "modules" | head -1)
++ppm_vendor=$(find "$VEXT/vendor_dlkm" -type f -name mtk_ppm_v3.ko -print -quit)
++[[ -n "$ppm_vendor" ]] || { echo "vendor_dlkm lacks mtk_ppm_v3.ko" >&2; exit 1; }
++DLKM_MODS=$(dirname "$ppm_vendor")
+ FW_DIR="$VEXT/vendor/firmware"
+ 
+-# Build remaining 4 out-of-tree modules (using TB330XU spmstub with modem-audio stubs)
+-cp "$PORT_DIR/patches/tb330fu_spmstub.c" kernel-modules/spmstub/tb330fu_spmstub.c
++# LTE and audio share real CCCI and SPM exports. Never install the FU audio stand-in.
+ export TB_VENDOR_MODULES="$DLKM_MODS"
+-scripts/build-modules.sh shot peek spmstub ppmtemp
+-python3 scripts/patch-crc.py \
+-    "$TB_WORK/modules/tb330fu_spmstub.ko" \
+-    "$TB_WORK/modules/tb330fu_spmstub.ko.xu" \
+-    "$DLKM_MODS/snd-soc-mtk-common.ko" \
+-    get_md_resv_mem_info get_smem_phy_start_addr
+-mv "$TB_WORK/modules/tb330fu_spmstub.ko.xu" "$TB_WORK/modules/tb330fu_spmstub.ko"
+-cp "$TB_WORK/modules/"*.ko "$TB_WORK/modules/SHA256SUMS" "$TB_DIST/modules/"
+-
+-# Fix upstream set -u bug on optional 4th argument in collect-vendor-files.sh
+-sed -i 's/\$4/\${4:-}/g' rootfs/collect-vendor-files.sh
++test -s "$TB_VENDOR_MODULES/mtk_ppm_v3.ko"
++scripts/build-modules.sh shot peek ppmtemp
++test -s "$TB_WORK/modules/tb330fu_ppmtemp.ko"
++for module in "$TB_WORK/modules/"*.ko; do
++    case "${module##*/}" in
++        tb330fu_spmstub.ko|tb330xu_mdstub.ko|tb330xu_spmdeps_v2.ko) continue ;;
++    esac
++    install -m 0644 "$module" "$TB_DIST/modules/"
++done
++
+ rootfs/collect-vendor-files.sh "$FW_DIR" "$ALL_KO"
+ 
+ # Add mtk-btcvsd.ko BEFORE mt6768-mt6358.ko (prevents -517 deferred_probe UAF)
+ cp "$ALL_KO/mtk-btcvsd.ko" "$TB_ROOTFS_WORK/vendor-files/audio/"
+ sed -i '/^mt6768-mt6358$/i mtk-btcvsd' "$TB_ROOTFS_WORK/vendor-files/audio/order.txt"
+ 
++# Extract a fresh config and export table from this build's pinned boot-debug.
++# Never accept a caller-supplied builtin flag or a stale kernel-modules.tar.
++python3 -I scripts/kernel/extract_kernel_data.py "$TB_FIRMWARE/boot-debug.img" "$VEXT/boot-debug"
++vendor_boot=${TB_OUT_VENDOR_BOOT:-$TB_DIST/vendor_boot_tb330xu_ubuntu.img}
++if [[ $TB_DRM_MODE == mdrm && ! -f $vendor_boot && -f $TB_DIST/vendor_boot_tb330xu_mdrm.img ]]; then
++    vendor_boot=$TB_DIST/vendor_boot_tb330xu_mdrm.img
++fi
++test -f "$vendor_boot" || die "verified vendor_boot image missing: $vendor_boot"
++case "$TB_DRM_MODE" in
++    simpledrm) stage_dir="$TB_STAGE" ;;
++    mdrm) stage_dir="$TB_WORK/stage-xu-mdrm" ;;
++    *) die "invalid TB_DRM_MODE" ;;
++esac
++stage="$stage_dir/stage/lib/modules"
++python3 -I "$PORT_DIR/scripts/verify-vendor-boot-tb330xu.py" \
++    "$TB_DRM_MODE" "$vendor_boot" "$TB_WORK" "$TB_ROOT" \
++    --stage-dir "$stage_dir" --boot-debug "$TB_FIRMWARE/boot-debug.img"
++python3 -I scripts/verify/stage-xu.py "$VEXT" "$stage" "$TB_ROOTFS_WORK/vendor-files/audio"
++export TB_ZRAM_BUILTIN
++read -r TB_ZRAM_BUILTIN < "$VEXT/zram-builtin"
++if [[ -d "$VEXT/zram/usr" ]]; then
++    tar -C "$VEXT/zram" --owner=0 --group=0 --numeric-owner --sort=name -cf "$TB_DIST/kernel-modules.tar" usr
++fi
++
+ # Build Ubuntu 24.04 rootfs tree
+ rm -rf "$TB_ROOTFS_WORK/tree"
+-rootfs/build-rootfs.sh
++TB_KDATA="$VEXT" TB_XU_ROOTFS=1 rootfs/build-rootfs.sh
+ 
+ R="$TB_ROOTFS_WORK/tree"
+ 
+@@ -111,39 +152,46 @@ open("'"$R"'/usr/local/sbin/tb330fu-touchd","w").write(p)
+ echo 'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="NVTCapacitiveTouchScreen", ENV{ID_SEAT}="seat-tb330fu-raw", ENV{ID_INPUT_MOUSE}="", ENV{ID_INPUT_KEY}="", ENV{ID_INPUT_KEYBOARD}=""' >> "$R/etc/udev/rules.d/90-tb330fu-touch.rules"
+ 
+ # 3. Lenovo Tab Pen stylus fix + PipeWire 4-speaker ALSA sink + screen-off powersave + Rotate Screen
+-cp -a "$PORT_DIR/overlay/." "$R/"
++cp -a --no-preserve=ownership "$PORT_DIR/overlay/." "$R/"
++# XU runs the thermal and display limits in one process.
++systemctl --root="$R" disable tb330fu-thermalguard.service
++ln -sfn tb330xu-powersave.service "$R/etc/systemd/system/tb330fu-thermalguard.service"
+ chmod 0755 "$R/usr/local/sbin/tb330xu-stylus-fix" "$R/usr/local/sbin/tb330xu-powersave" "$R/usr/local/bin/tb330xu-rotate"
+-systemctl --root="$R" enable tb330xu-stylus-fix.service tb330xu-powersave.service
++systemctl --root="$R" enable tb330xu-stylus-fix.service tb330xu-powersave.service tb330xu-stylusd.service
++
++install -d "$R/usr/lib/tb330fu/modem" "$R/usr/lib/tb330fu/modules"
++for binary in ccci_rpcd ccci_mdinit; do
++    test -s "$VEXT/vendor/bin/$binary" || { echo "Missing modem runtime: $binary" >&2; exit 1; }
++done
++# Pinned for ZUI 17.0.102. Only a separately reviewed binary may override it.
++mdinit_sha=${TB_CCCI_MDINIT_SHA256:-c0473ebce7bccb15df8d231a685e392bbb6aa34fcdb08ecc0a717fe45242a2a0}
++[[ $mdinit_sha =~ ^[a-f0-9]{64}$ ]] || { echo "Invalid ccci_mdinit SHA-256" >&2; exit 1; }
++printf '%s  %s\n' "$mdinit_sha" "$VEXT/vendor/bin/ccci_mdinit" | sha256sum -c -
++printf '%s\n' "$mdinit_sha" > "$R/usr/lib/tb330fu/modem/ccci_mdinit.sha256"
++TB_FU_ROOT="$PWD" bash "$PORT_DIR/scripts/build-extra-modules.sh"
++# Hash final bytes after all CRC, vermagic and extra-module changes.
++(cd "$TB_DIST/modules" && sha256sum -- *.ko > SHA256SUMS && sha256sum -c SHA256SUMS)
++install -m 0644 "$VEXT/modem/"*.ko "$VEXT/modem/order.txt" "$R/usr/lib/tb330fu/modem/"
++for m in tb330xu_ged_ge tb330xu_backlight tb330fu_iio v4l2loopback-tb330fu; do
++    install -m 0644 "$TB_DIST/modules/$m.ko" "$R/usr/lib/tb330fu/modules/"
++done
++chmod 0755 "$R/usr/libexec/tb330xu-modem.sh"
++systemctl --root="$R" enable tb330xu-modem.service tb330xu-hw-extras.service
+ 
+ # 3b. Full MediaTek charging framework + USB-PD fast charge (fixes 100mA/60mA cap on sc8989x)
+ mkdir -p "$R/usr/lib/tb330fu/modules"
+ for m in adapter_class mtk_charger_algorithm_class mtk_pd_adapter mtk_chg_type_det mtk_charger_framework mtk_pd_charging; do
+-    [ -f "$ALL_KO/$m.ko" ] && cp -n "$ALL_KO/$m.ko" "$R/usr/lib/tb330fu/modules/"
++    install -m 0644 "$ALL_KO/$m.ko" "$R/usr/lib/tb330fu/modules/"
+ done
+-cat > "$R/etc/systemd/system/tb330xu-charger.service" <<'CEOF'
+-[Unit]
+-Description=TB330XU/TB330FU MediaTek Charging Framework + USB-PD Fast Charge
+-After=tb330fu-otg.service
+-Wants=tb330fu-otg.service
+-
+-[Service]
+-Type=oneshot
+-RemainAfterExit=yes
+-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 60 ]; do grep -q "^sc8989x_charger " /proc/modules && grep -q "^tcpci_late_sync " /proc/modules && break; sleep 1; i=$((i+1)); done; for m in adapter_class mtk_charger_algorithm_class mtk_pd_adapter mtk_chg_type_det mtk_charger_framework mtk_pd_charging; do grep -q "^$m " /proc/modules || /sbin/insmod "/usr/lib/tb330fu/modules/$m.ko" || true; done'
+-
+-[Install]
+-WantedBy=multi-user.target
+-CEOF
+ systemctl --root="$R" enable tb330xu-charger.service
+ 
+ # 4. Enable 4x AW883xx audio bring-up & PipeWire/ALSA packages
+ chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
+ chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+-    alsa-utils pipewire pipewire-pulse wireplumber pipewire-alsa
++    alsa-utils pipewire pipewire-pulse wireplumber pipewire-alsa gdm3 pkexec
+ chroot "$R" apt-get clean
+ sed -i 's|devices/1100f000\.i2c|devices/1100f000.i2c/driver|g' "$R/usr/libexec/tb330fu-audio.sh"
+-sed -i 's/if \[ -f "\$MARK" \]; then/if false; then/' "$R/usr/libexec/tb330fu-audio.sh"
+-sed -i 's/ins "\$M\/tb330fu_spmstub.ko"/sleep 3; ins "\$M\/tb330fu_spmstub.ko"/' "$R/usr/libexec/tb330fu-audio.sh"
++# Keep the upstream crash guard and delayed clear after sound-card detection.
+ sed -i 's/^exit 0$//' "$R/usr/libexec/tb330fu-audio.sh"
+ cat >> "$R/usr/libexec/tb330fu-audio.sh" <<'AEOF'
+ 
+@@ -165,15 +213,91 @@ amixer -c 0 cset name='PGA1 Volume' 4 >/dev/null 2>&1 || true
+ amixer -c 0 cset name='PGA2 Volume' 4 >/dev/null 2>&1 || true
+ amixer -c 0 sset 'UL1_CH1 ADDA_UL_CH1' on >/dev/null 2>&1 || true
+ amixer -c 0 sset 'UL1_CH2 ADDA_UL_CH2' on >/dev/null 2>&1 || true
+-runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user restart pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+ exit 0
+ AEOF
+ systemctl --root="$R" enable tb330fu-audio.service
+ 
++if [ -n "${TB_ROOTFS_LAYER:-}" ]; then
++    bash "$TB_ROOTFS_LAYER" "$R"
++else
++    chroot "$R" usermod -aG render,video gdm
++    chroot "$R" install -d -o gdm -g gdm /var/lib/gdm3/.config
++    home=$(chroot "$R" getent passwd "$TB_USER" | cut -d: -f6)
++    chroot "$R" install -m 0644 -o gdm -g gdm "$home/.config/monitors.xml" /var/lib/gdm3/.config/monitors.xml
++    printf '[daemon]\nWaylandEnable=true\nAutomaticLoginEnable=false\n' > "$R/etc/gdm3/custom.conf"
++    systemctl --root="$R" disable tb330fu-gnome.service
++    ln -sfn /usr/lib/systemd/system/gdm.service "$R/etc/systemd/system/display-manager.service"
++fi
++
++# Factory first login requires an exact '!' lock. Preserve private credentials
++# set by the base builder or the Pro layer.
++if [[ -z $TB_PASSWORD && -z ${TB_USER_PASSWORD_HASH:-} ]]; then
++    chroot "$R" usermod --password '!' "$TB_USER"
++    awk -F: -v user="$TB_USER" '$1 == user { n++; locked = ($2 == "!") }
++        END { exit !(n == 1 && locked) }' "$R/etc/shadow" || die "desktop account lock failed"
++    rm -f -- "$R/etc/shadow-"
++fi
++
++# The Pro overlay may have supplied additional defaults. Keep both consumers
++# (the GDM drop-in and user environment.d) on the same mode-specific file.
++defaults="$R/etc/default/tb330xu"
++if [[ -f $defaults ]]; then
++    sed -i -E '/^[[:space:]]*(export[[:space:]]+)?(TB_USER|TB_DRM_MODE)=/d' "$defaults"
++fi
++printf 'TB_USER=%s\nTB_DRM_MODE=%s\n' "$TB_USER" "$TB_DRM_MODE" >> "$defaults"
++mutter="$R/etc/environment.d/90-tb330-mutter.conf"
++if [[ $TB_DRM_MODE == mdrm ]]; then
++    # Use the native KMS capabilities instead of simpledrm's linear buffers.
++    printf 'TB_DRM_MODE=mdrm\n' > "$mutter"
++else
++    install -m 0644 "$PORT_DIR/overlay/etc/environment.d/90-tb330-mutter.conf" "$mutter"
++fi
++
++# Rediska also needs generated property metadata or its generator. Do not
++# start camera/sensor units which cannot pass their own runtime preflight.
++hal_ready() {
++    local bin
++    for bin in /usr/local/libexec/rediska-android-property-service \
++               /usr/local/libexec/tb330fu-sensor-iio-producer \
++               /usr/local/lib/tb330fu/tb330fu-camera-daemon; do
++        [[ -f $R$bin && -s $R$bin && -x $R$bin ]] || return 1
++    done
++    [[ -f "$R/usr/lib/tb330fu/rediska/librediska-no-selinux-xattr.so" &&
++       -s "$R/usr/lib/tb330fu/rediska/librediska-no-selinux-xattr.so" &&
++       ( ( -f "$R/usr/lib/tb330fu/rediska/property_info" &&
++           -s "$R/usr/lib/tb330fu/rediska/property_info" ) ||
++         ( -f "$R/usr/local/libexec/rediska-property-info-gen" &&
++           -s "$R/usr/local/libexec/rediska-property-info-gen" &&
++           -x "$R/usr/local/libexec/rediska-property-info-gen" ) ) ]]
++}
++hal_units=(tb330xu-android-hal.service tb330xu-rediska-prop.service)
++if hal_ready; then
++    systemctl --root="$R" enable "${hal_units[@]}"
++else
++    systemctl --root="$R" disable "${hal_units[@]}"
++    echo "Android HAL disabled: missing Rediska runtime, metadata, sensor producer or camera daemon" >&2
++    [[ ${TB_REQUIRE_ANDROID_HAL:-0} == 0 ]] || exit 1
++fi
++
++# Check the actual files that will be packed, in boot, modem and audio load order.
++python3 -I "$PORT_DIR/scripts/verify-vendor-boot-tb330xu.py" \
++    "$TB_DRM_MODE" "$vendor_boot" "$TB_WORK" "$TB_ROOT" \
++    --stage-dir "$stage_dir" --boot-debug "$TB_FIRMWARE/boot-debug.img" \
++    --verify-load-sequence "$VEXT/load-sequence.txt"
++cmp "$VEXT/modem/order.txt" "$R/usr/lib/tb330fu/modem/order.txt"
++cmp "$TB_ROOTFS_WORK/vendor-files/audio/order.txt" "$R/usr/lib/tb330fu/audio/order.txt"
++TB_EXPORTS="$VEXT/boot-debug/exports.json" TB_PROTECTED="$TB_KSRC/android/abi_gki_protected_exports_aarch64" \
++    python3 -I scripts/verify/loadsim.py "$VEXT/load-sequence.txt" "$VEXT/vr00/lib/modules" \
++        "$VEXT/vendor_dlkm/lib/modules" "$VEXT/system_dlkm/lib/modules"
++printf 'TB_ZRAM_BUILTIN=%s\n' "$TB_ZRAM_BUILTIN" > "$TB_DIST/modules-verified.txt"
++
++# First boot must provision unique keys after all package installs.
++rm -f "$R"/etc/ssh/ssh_host_*
+ # Pack ext4 + Android sparse image for fastboot
+ rootfs/make-image.sh
+ mv "$TB_DIST/rootfs.ext4" "$TB_DIST/rootfs_tb330xu.ext4"
+-mv "$TB_DIST/rootfs.ext4.sha256" "$TB_DIST/rootfs_tb330xu.ext4.sha256"
++rm "$TB_DIST/rootfs.ext4.sha256"
++(cd "$TB_DIST" && sha256sum rootfs_tb330xu.ext4 > rootfs_tb330xu.ext4.sha256)
+ img2simg "$TB_DIST/rootfs_tb330xu.ext4" "$TB_DIST/rootfs_tb330xu.simg"
+ (cd "$TB_DIST" && sha256sum rootfs_tb330xu.simg > rootfs_tb330xu.simg.sha256)
+ echo "ALL DONE: $TB_DIST/rootfs_tb330xu.ext4 & $TB_DIST/rootfs_tb330xu.simg"
+diff --git a/scripts/build-vendor-boot-tb330xu-mdrm.sh b/scripts/build-vendor-boot-tb330xu-mdrm.sh
+index 74acc45..3d2d00c 100755
+--- a/scripts/build-vendor-boot-tb330xu-mdrm.sh
++++ b/scripts/build-vendor-boot-tb330xu-mdrm.sh
+@@ -15,7 +15,12 @@ CC="${CC:-aarch64-linux-gnu-gcc}"
+ OUT="${TB_OUT_VENDOR_BOOT:-$PORT_DIR/../dist_xu/vendor_boot_tb330xu_mdrm.img}"
+ W="$TB_WORK/stage-xu-mdrm"
+ 
+-CMDLINE='bootopt=64S3,32N2,64N2 rdinit=/tb330fu-init printk.devkmsg=on log_buf_len=2m cpuidle.off=1 initcall_debug=0 systemd.log_target=kmsg systemd.log_level=info systemd.mask=systemd-pstore.service enforcing=0 androidboot.selinux=permissive'
++CMDLINE='bootopt=64S3,32N2,64N2 rdinit=/tb330fu-init printk.devkmsg=on log_buf_len=2m cpuidle.off=1 initcall_debug=0 systemd.log_target=kmsg systemd.log_level=info systemd.mask=systemd-pstore.service'
++case ${TB_DEBUG_SELINUX_PERMISSIVE:-0} in
++    0) ;;
++    1) CMDLINE+=' enforcing=0 androidboot.selinux=permissive' ;;
++    *) die "TB_DEBUG_SELINUX_PERMISSIVE must be 0 or 1" ;;
++esac
+ 
+ need python3 lz4 cpio sha256sum "$CC" truncate fdtput file strings xxd gzip
+ 
+@@ -26,11 +31,15 @@ chk "mkbootimg.py (AOSP android15-release)" 37d84b3d162e0bc62e36c1f4e1c63c85ea0c
+ [ -f "$TB_UPSTREAM/src/boot/init.c" ] || die "upstream init.c missing"
+ [ -f "$MANIFEST" ] || die "manifest missing: $MANIFEST"
+ [ -f "$SRC_STAGE1" ] || die "upstream stage1.sh missing: $SRC_STAGE1"
++# Reviewed NevedomaZverushka 118bf0b66dd99b2456676473f566b1e9aa283f7f.
++# A changed checkout must be audited before its PID 1 or module list can ship.
++chk "MDRM input stage1" 7b44f81b254008d878671595039b7c9f842945b89d197df84f116dd02b0fe4ca "$(sha "$SRC_STAGE1")"
++chk "MDRM input manifest" 435e767ce3c0e8d9142837e0bf82eda9463dd0919d8ba2e4270be59e14b094f3 "$(sha "$MANIFEST")"
+ file "$BUSYBOX" 2>/dev/null | grep -q -E 'ARM aarch64.*(statically linked|static-pie linked)' || die "BusyBox is not static aarch64"
+ [ "$fail_count" -eq 0 ] || { echo "PRE-FLIGHT FAILED"; exit 2; }
+ 
+ rm -rf "$W"
+-mkdir -p "$W/unpack" "$W/vr00" "$W/stage" "$W/verify" "$(dirname "$OUT")"
++mkdir -p "$W/unpack" "$W/vr00" "$W/stage" "$(dirname "$OUT")"
+ 
+ note "2. unpack stock TB330XU vendor_boot-debug.img"
+ python3 -I "$TB_UNPACK_BOOTIMG" --boot_img "$STOCK" --out "$W/unpack" > "$W/unpack.info.txt"
+@@ -51,7 +60,7 @@ cp "$BUSYBOX" "$S/bin/busybox"
+ ln -sf busybox "$S/bin/switch_root"
+ 
+ # Copy all 154 modules from vr00 and reorder extcon-mtk-usb.ko immediately before tcpci_late_sync.ko
+-python3 - "$MANIFEST" "$W/vr00/lib/modules" "$S/lib/modules" <<'PY'
++python3 -I - "$MANIFEST" "$W/vr00/lib/modules" "$S/lib/modules" <<'PY'
+ import os, shutil, sys
+ manifest, src_dir, dst_dir = sys.argv[1:4]
+ mods = [l.strip() for l in open(manifest) if l.strip() and not l.strip().startswith("#")]
+@@ -69,7 +78,7 @@ print(f"Copied {len(mods)} modules; extcon-mtk-usb.ko placed at index {idx} befo
+ PY
+ 
+ # Patch stage1.sh: /dev/null first, non-fatal early module/provider warnings, remove CHARGER_BOOT branch
+-python3 - "$SRC_STAGE1" "$S/etc/stage1.sh" <<'PY'
++python3 -I - "$SRC_STAGE1" "$S/etc/stage1.sh" "$TB_ROOT/vendor-boot/stage1.sh" <<'PY'
+ import sys
+ txt = open(sys.argv[1], "r").read()
+ 
+@@ -120,6 +129,30 @@ new_sr = 'exec /bin/busybox switch_root /newroot /sbin/init'
+ assert old_sr in txt, "switch_root anchor not found"
+ txt = txt.replace(old_sr, new_sr, 1)
+ 
++# Use the same partition, identity, capacity and uniqueness checks as FU.
++# Remove both legacy pN discovery and the SD retry after a failed mount.
++fu = open(sys.argv[3]).read()
++selector = fu[fu.index("select_root() {"):fu.index("kmsg_chunks() {")]
++selector = selector.replace('        external|sd) _sr_controller="$SD_MMC_CONTROLLER"; _sr_role="external SD" ;;\n', '')
++selector = selector.replace("LABEL=TB330FU_KDE", "LABEL=TB330XU_UBUNTU")
++txt = txt[:txt.index("wait_for_host() {")] + selector + txt[txt.index("hold_pid1() {"):]
++txt = txt.replace('SD_MMC_CONTROLLER="11240000.mmc"', """ROOT_SOURCE=internal
++ROOT_SELECTOR=LABEL=TB330XU_UBUNTU
++ROOT_UUID=7292ba20-d80a-45be-8002-000000000024
++ROOTFS_MIN_SECTORS=8388608""")
++txt = txt.replace("internal and SD root discovery failure", "internal eMMC root discovery failure")
++if "SD_MMC_CONTROLLER" in txt or "discover_controller_root" in txt:
++    sys.exit("unexpected SD root discovery in release stage1")
++
++# This pinned stage1 has no diagnostic timers and holds PID 1 on failure.
++txt = txt.replace("#!/bin/sh\n", """#!/bin/sh
++RELEASE_BOOT=1
++DIRECT_SESSION=0
++BLKLOG=0
++HARVEST_SECONDS=0
++HARVEST_FALLBACK_SECONDS=0
++DEADMAN_SECONDS=0
++""", 1)
+ open(sys.argv[2], "w").write(txt)
+ print("Patched stage1.sh successfully")
+ PY
+@@ -135,7 +168,7 @@ find "$S" -exec touch -h -d '@0' {} +
+ lz4 -l -12 -f "$W/fragment02.cpio" "$W/fragment02.lz4" 2>&1 | tail -1
+ 
+ note "5. TB330XU device tree table (existing proven make-dtb-tb330xu.sh)"
+-bash "$PORT_DIR/make-dtb-tb330xu.sh" "$W/unpack/dtb" "$W/dtb_table.bin"
++bash "$PORT_DIR/make-dtb-tb330xu.sh" "$W/unpack/dtb" "$W/dtb_table.bin" mdrm
+ 
+ note "6. mkbootimg (header v4, 64 MiB)"
+ python3 "$TB_MKBOOTIMG" --vendor_boot "$W/vendor_boot.raw" \
+@@ -152,19 +185,8 @@ RAW_SZ=$(stat -c%s "$W/vendor_boot.raw")
+ echo "  raw vendor_boot size: $RAW_SZ bytes (limit 67108864)"
+ [ "$RAW_SZ" -le 67108864 ] || die "vendor_boot exceeds 64 MiB ($RAW_SZ > 67108864)"
+ truncate -s 67108864 "$W/vendor_boot.raw"
++note "7. verify assembled release image before export"
++python3 -I "$PORT_DIR/verify-vendor-boot-tb330xu.py" mdrm "$W/vendor_boot.raw" "$TB_WORK" "$TB_ROOT" --stage-dir "$W"
+ cp "$W/vendor_boot.raw" "$OUT"
+-OUT_SZ=$(stat -c%s "$OUT")
+-[ "$OUT_SZ" -eq 67108864 ] || die "truncated size wrong: $OUT_SZ"
+-
+-note "7. roundtrip verification"
+-python3 -I "$TB_UNPACK_BOOTIMG" --boot_img "$OUT" --out "$W/verify" > "$W/verify.info.txt"
+-lz4 -dc "$W/verify/vendor_ramdisk02" | cpio -t 2>/dev/null > "$W/verify.list.txt"
+-for req in 'init' 'tb330fu-init' 'bin/busybox' 'bin/switch_root' 'etc/stage1.sh' 'lib/modules/mediatek-drm.ko' 'lib/modules/modules.load.native'; do
+-    grep -Eq "^(\./)?${req}$" "$W/verify.list.txt" || die "roundtrip missing: $req"
+-done
+-KO_CNT=$(grep -c '\.ko$' "$W/verify.list.txt")
+-echo "  roundtrip .ko count: $KO_CNT"
+-[ "$KO_CNT" -eq 154 ] || die "expected 154 .ko in roundtrip, got $KO_CNT"
+-
+ sha256sum "$OUT" | tee "$OUT.sha256"
+-echo "DONE: $OUT ($OUT_SZ bytes, $KO_CNT modules)"
++echo "DONE: $OUT (64 MiB, 154 modules)"
+diff --git a/scripts/build-vendor-boot-tb330xu.sh b/scripts/build-vendor-boot-tb330xu.sh
+index def043b..32a2efc 100755
+--- a/scripts/build-vendor-boot-tb330xu.sh
++++ b/scripts/build-vendor-boot-tb330xu.sh
+@@ -4,11 +4,11 @@
+ #
+ # Differences vs TB330FU:
+ #   - Uses TB330XU stock vendor_boot-debug.img (ZUI 17.0.102) fragments & hashes
+-#   - Uses make-dtb-tb330xu.sh (ROW LK + ROW DTBO, modem CCCI/IPC nodes disabled, no CN stubs)
++#   - Uses make-dtb-tb330xu.sh (ROW LK + ROW DTBO, modem CCCI/IPC nodes enabled, no CN stubs)
+ #   - Defaults INTPOL_APPLY=0 in stage1.sh (ROW LK already configures INT_POL; dump=1 still logs it)
+ #
+ # Never flashes anything.
+-set -uo pipefail
++set -euo pipefail
+ PORT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ TB_ROOT="${TB_ROOT:-$PORT_DIR/../tb330fu-ubuntu}"
+ . "$TB_ROOT/scripts/lib/common.sh"
+@@ -21,7 +21,7 @@ CC=${CC:-aarch64-linux-gnu-gcc}
+ OUT=${TB_OUT_VENDOR_BOOT:-$PORT_DIR/../dist_xu/vendor_boot_tb330xu_ubuntu.img}
+ TB_ROOT_LABEL=${TB330XU_ROOT_LABEL:-TB330XU_UBUNTU}
+ W=${TB_STAGE:-$TB_WORK/stage-xu}
+-OWN_MODULES="tb330fu_ovl tb330fu_con tb330fu_fb simpledrm tb330fu_blklog tb330fu_harvest tb330fu_intpol"
++OWN_MODULES="tb330fu_ovl tb330fu_con tb330fu_fb simpledrm tb330fu_intpol"
+ 
+ CMDLINE='bootopt=64S3,32N2,64N2 rdinit=/tb330fu-init printk.devkmsg=on log_buf_len=2m cpuidle.off=1 initcall_debug=0 systemd.log_target=kmsg systemd.log_level=info irqaffinity=7 systemd.journald.forward_to_kmsg=1 systemd.journald.max_level_kmsg=info ignore_loglevel systemd.mask=systemd-pstore.service lsm=bpf'
+ 
+@@ -61,12 +61,33 @@ mkdir -p "$S/bin" "$S/etc" "$S/lib/modules"
+ cp "$S/init" "$S/tb330fu-init"
+ cp "$BUSYBOX" "$S/bin/busybox"
+ sid=$(sha "$STAGE1" | cut -c1-8)
++# Remove diagnostic code as well as disabling its settings in release builds.
+ # On ROW LK (TB330XU), default INTPOL_APPLY=0 (dump=1 still logs INT_POL state safely)
+ # Also update hardcoded internal eMMC label guard in stage1.sh to match TB_ROOT_LABEL
+ sed -e "s/@STAGE1_ID@/${sid}-xu/g" \
+-    -e 's/INTPOL_APPLY="${INTPOL_APPLY:-1}"/INTPOL_APPLY="${INTPOL_APPLY:-0}"/' \
++    -e '/^INTPOL_APPLY=/s/:-1}/:-0}/' \
+     -e "s/LABEL=TB330FU_KDE/LABEL=${TB_ROOT_LABEL:-TB330XU_UBUNTU}/g" \
++    -e 's/^DIRECT_SESSION=.*/DIRECT_SESSION=0/' \
++    -e 's/^BLKLOG=.*/BLKLOG=0/' \
++    -e 's/^HARVEST_SECONDS=.*/HARVEST_SECONDS=0/' \
++    -e 's/^HARVEST_FALLBACK_SECONDS=.*/HARVEST_FALLBACK_SECONDS=0/' \
++    -e 's/^DEADMAN_SECONDS=.*/DEADMAN_SECONDS=0\nRELEASE_BOOT=1/' \
++    -e '/^SYSRQ_TRIGGER=/d' \
++    -e '/^start_deadman() {/,/^}/d' \
++    -e '/^stop_deadman() {/,/^}/d' \
++    -e '/^load_harvest_timer() {/,/^}/d' \
++    -e '/^find_expdb_devt() {/,/^}/d' \
++    -e '/^load_blklog() {/,/^}/d' \
++    -e '/^harvest_fallback() {/,/^}/d' \
++    -e '/^[[:space:]]*\(start_deadman\|stop_deadman\|load_blklog\|harvest_fallback\|load_harvest_timer\)$/d' \
++    -e '/^    kmsg ".*PID 1 stays alive/,/^}/c\}' \
++    -e 's/bounded hold then sysrq-c/indefinite hold on failure/' \
++    -e '/^[[:space:]]*#.*\(sysrq\|expdb\)/d' \
+     "$STAGE1" > "$S/etc/stage1.sh"
++sh -n "$S/etc/stage1.sh"
++for setting in DIRECT_SESSION=0 BLKLOG=0 HARVEST_SECONDS=0 HARVEST_FALLBACK_SECONDS=0 DEADMAN_SECONDS=0 RELEASE_BOOT=1; do
++    grep -Fxq "$setting" "$S/etc/stage1.sh" || die "unsafe release stage1: missing $setting"
++done
+ sed -e "s/@ROOT_LABEL@/${TB_ROOT_LABEL:-TB330XU_UBUNTU}/" \
+     -e "s/@ROOT_UUID@/${TB_ROOT_UUID:-7292ba20-d80a-45be-8002-000000000024}/" \
+     "$HERE/stage1.conf.in" > "$S/etc/tb330fu-stage1.conf"
+@@ -91,7 +112,7 @@ find "$S" -exec touch -h -d '@0' {} +
+ lz4 -l -12 -f "$W/fragment02.cpio" "$W/fragment02.lz4" 2>&1 | tail -1
+ 
+ note "5. TB330XU device tree table"
+-bash "$PORT_DIR/make-dtb-tb330xu.sh" "$W/unpack/dtb" "$W/dtb_table.bin" || die "make-dtb-tb330xu failed"
++bash "$PORT_DIR/make-dtb-tb330xu.sh" "$W/unpack/dtb" "$W/dtb_table.bin" simpledrm || die "make-dtb-tb330xu failed"
+ 
+ note "6. mkbootimg (header v4, 64 MiB)"
+ python3 "$TB_MKBOOTIMG" --vendor_boot "$W/vendor_boot.raw" \
+@@ -103,8 +124,12 @@ python3 "$TB_MKBOOTIMG" --vendor_boot "$W/vendor_boot.raw" \
+     --ramdisk_type 1 --ramdisk_name '' --vendor_ramdisk_fragment "$RD0" \
+     --ramdisk_type 2 --ramdisk_name recovery --vendor_ramdisk_fragment "$RD1" \
+     --ramdisk_type 1 --ramdisk_name init_boot --vendor_ramdisk_fragment "$W/fragment02.lz4" || die "mkbootimg failed"
++raw_size=$(stat -c %s "$W/vendor_boot.raw")
++(( raw_size > 0 && raw_size <= 67108864 )) || die "invalid vendor_boot size: $raw_size"
+ truncate -s 67108864 "$W/vendor_boot.raw"
+ 
++note "7. verify assembled release image before export"
++python3 -I "$PORT_DIR/verify-vendor-boot-tb330xu.py" simpledrm "$W/vendor_boot.raw" "$TB_WORK" "$TB_ROOT" --stage-dir "$W"
+ cp "$W/vendor_boot.raw" "$OUT"
+ sha256sum "$OUT" | tee "$OUT.sha256"
+ echo "DONE: $OUT (64 MiB)"
+diff --git a/scripts/fetch-stock-xu.py b/scripts/fetch-stock-xu.py
+index 23c333c..eb5fc52 100755
+--- a/scripts/fetch-stock-xu.py
++++ b/scripts/fetch-stock-xu.py
+@@ -6,7 +6,10 @@ official Lenovo firmware ZIP on mirrors.lolinet.com using HTTP Range requests
+ Usage:
+     python3 scripts/fetch-stock-xu.py [output_dir]
+ """
++import hashlib
+ import io
++from pathlib import Path
++import tempfile
+ import os
+ import subprocess
+ import sys
+@@ -17,24 +20,33 @@ URL = (
+     "TB330XU_ROW_OPEN_USER_V5_V_ZUI_17.0.102_ST_250416.zip"
+ )
+ 
+-WANT = {
+-    "boot.img",
+-    "boot-debug.img",
+-    "vendor_boot.img",
+-    "vendor_boot-debug.img",
+-    "dtbo.img",
+-    "vbmeta.img",
+-    "vendor.img",
+-    "vendor_dlkm.img",
+-    "system_dlkm.img",
++# TB330XU_ROW_OPEN_USER_V5_V_ZUI_17.0.102_ST_250416, uncompressed images.
++SHA256 = {
++    "boot-debug.img": "501ace903150680784f5d9b073af7e0ac2d552c94990d42821ff987f4842abbd",
++    "boot.img": "815558978596475123b7ac63cd5811512e219b42ef0bca97ab9292b279a0f9b1",
++    "dtbo.img": "162d348a8a604d55a33f7088a0bb3967300c8ce3db305b767e10a1aceed885fb",
++    "system_dlkm.img": "912d2b133d3cdf595c96aa440ed07a0d5fb0de8ef9a2eac2b780b1095b2531da",
++    "vbmeta.img": "33287032a1b972c86e7ce63364f5c2b8ea206ad9f6665b1978625cb9ff9667c5",
++    "vendor.img": "e15ece0fec3a21d915ddc641d52456269a66ff54204e153a8aa377377d79f701",
++    "vendor_boot-debug.img": "4db5f1341785f027c03ec39523d4347e5a12b02a79ed2c7e9c64351ab8eef1c9",
++    "vendor_boot.img": "2009ce4979c48d284b9b2fcf5747f366940b600f924eb7d1004d313221323c60",
++    "vendor_dlkm.img": "1bcaa408bd4dff35128e4697d8e14966a76f44f4a4213a876a839c2a88431b4b",
+ }
+ 
+ 
++def verify(path, name):
++    with path.open("rb") as stream:
++        digest = hashlib.file_digest(stream, "sha256").hexdigest()
++    if digest != SHA256[name]:
++        raise ValueError(f"SHA-256 mismatch for {name}: {digest}")
++    print(f"PASS SHA-256 {name}")
++
++
+ class CurlRemoteFile(io.RawIOBase):
+     def __init__(self, url: str):
+         self.url = url
+         out = subprocess.check_output(
+-            ["curl", "-sIL", "--retry", "5", "--retry-all-errors", "--max-time", "20", url],
++            ["curl", "-fsSIL", "--retry", "5", "--retry-all-errors", "--max-time", "20", url],
+             text=True,
+         )
+         self.size = 0
+@@ -67,7 +79,7 @@ class CurlRemoteFile(io.RawIOBase):
+         end = min(self.pos + len(b) - 1, self.size - 1)
+         data = subprocess.check_output(
+             [
+-                "curl", "-sL", "--retry", "5", "--retry-all-errors", "--retry-delay", "2",
++                "curl", "-fsSL", "--retry", "5", "--retry-all-errors", "--retry-delay", "2",
+                 "--max-time", "300", "-r", f"{self.pos}-{end}", self.url,
+             ]
+         )
+@@ -78,25 +90,39 @@ class CurlRemoteFile(io.RawIOBase):
+ 
+ 
+ def main():
+-    outdir = sys.argv[1] if len(sys.argv) > 1 else "stock_xu"
+-    os.makedirs(outdir, exist_ok=True)
++    outdir = Path(sys.argv[1] if len(sys.argv) > 1 else "stock_xu")
++    outdir.mkdir(parents=True, exist_ok=True)
++    needed = set(SHA256)
++    for name in SHA256:
++        path = outdir / name
++        if path.is_symlink():
++            raise ValueError(f"Refusing symlink {path}")
++        if path.exists():
++            verify(path, name)
++            needed.remove(name)
++    if not needed:
++        return
++
+     rf = CurlRemoteFile(URL)
+     with zipfile.ZipFile(io.BufferedReader(rf, buffer_size=16 * 1024 * 1024)) as zf:
+         for info in zf.infolist():
+-            bn = os.path.basename(info.filename)
+-            if bn in WANT and "/image/" in info.filename and "mtk_unsigned_images" not in info.filename:
+-                dst = os.path.join(outdir, bn)
+-                if os.path.exists(dst) and os.path.getsize(dst) == info.file_size:
+-                    print(f"SKIP (exists): {dst}")
+-                    continue
+-                print(f"Extracting {bn} ({info.compress_size / (1024 * 1024):.2f} MiB compressed)...", flush=True)
+-                with zf.open(info) as src, open(dst, "wb") as f:
+-                    while True:
+-                        chunk = src.read(4 * 1024 * 1024)
+-                        if not chunk:
+-                            break
+-                        f.write(chunk)
+-                print(f"  OK: {dst} ({os.path.getsize(dst) / (1024 * 1024):.2f} MiB)", flush=True)
++            name = os.path.basename(info.filename)
++            if name not in needed or "/image/" not in info.filename or "mtk_unsigned_images" in info.filename:
++                continue
++            print(f"Extracting {name}...", flush=True)
++            with tempfile.NamedTemporaryFile(dir=outdir, delete=False) as temp:
++                part = Path(temp.name)
++            try:
++                with zf.open(info) as src, part.open("wb") as dst:
++                    while chunk := src.read(4 * 1024 * 1024):
++                        dst.write(chunk)
++                verify(part, name)
++                part.replace(outdir / name)
++                needed.remove(name)
++            finally:
++                part.unlink(missing_ok=True)
++    if needed:
++        raise ValueError(f"Missing firmware images: {sorted(needed)}")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/scripts/install-teos-store.sh b/scripts/install-teos-store.sh
+index 21da78d..b38f3f1 100755
+--- a/scripts/install-teos-store.sh
++++ b/scripts/install-teos-store.sh
+@@ -3,12 +3,21 @@
+ # Backends: Flathub (--user), FlatPark (--user, including AyuGram), APT (arm64).
+ #
+ # Usage on the tablet:
+-#   curl -fsSL https://raw.githubusercontent.com/teemofoxters/tb330xu-ubuntu/main/scripts/install-teos-store.sh | sudo bash
++#   sudo bash scripts/install-teos-store.sh
+ set -euo pipefail
+ 
+ [ "$(id -u)" -eq 0 ] || { echo "Run as root (use sudo)"; exit 1; }
+ 
+-RAW="https://raw.githubusercontent.com/teemofoxters/tb330xu-ubuntu/main"
++SOURCE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
++if (( $# )); then
++    echo "Usage: $0" >&2
++    exit 2
++fi
++artifact() {
++    local path=$1 destination=$2
++    [[ -f "$SOURCE_ROOT/$path" ]] || { echo "Missing local $path" >&2; return 1; }
++    install -m 0644 "$SOURCE_ROOT/$path" "$destination"
++}
+ TARGET_USER="${SUDO_USER:-ubuntu}"
+ id "$TARGET_USER" >/dev/null 2>&1 || TARGET_USER="ubuntu"
+ 
+@@ -26,7 +35,9 @@ if [ "${#MISSING[@]}" -gt 0 ]; then
+ fi
+ 
+ echo "=== 2. Installing /usr/local/bin/teos-store ==="
+-curl -fsSL "$RAW/scripts/teos-store.py" -o /usr/local/bin/teos-store
++if [[ -f "$SOURCE_ROOT/scripts/teos-store.py" || ! -x /usr/local/bin/teos-store ]]; then
++    artifact "scripts/teos-store.py" "/usr/local/bin/teos-store"
++fi
+ chmod 755 /usr/local/bin/teos-store
+ 
+ echo "=== 3. Installing icon and desktop entry ==="
+diff --git a/scripts/make-dtb-tb330xu.sh b/scripts/make-dtb-tb330xu.sh
+index c970ba1..981e142 100755
+--- a/scripts/make-dtb-tb330xu.sh
++++ b/scripts/make-dtb-tb330xu.sh
+@@ -1,26 +1,28 @@
+ #!/bin/bash
+ # Derive the TB330XU (LTE, ROW LK + ROW DTBO) device tree table from stock TB330XU vendor_boot-debug.img DTB.
+ #
+-# usage: make-dtb-tb330xu.sh <stock dtb table> <out dtb table>
++# usage: make-dtb-tb330xu.sh <stock dtb table> <out dtb table> [simpledrm|mdrm]
+ #
+ # Changes applied for Ubuntu bring-up on TB330XU (MT6768 LTE):
+ #   1. Remove dvfsrc-vcore-supply and req-vcore from mmc@11230000 (eMMC) and mmc@11240000 (SD)
+ #      so fw_devlink does not block eMMC probe when mtk_dramc/dvfsrc are not loaded in stage1.
+ #   2. Mark ldo_vdram2 (DRAM VDDQ) regulator-always-on so regulator_late_cleanup (~30s)
+ #      does not power off DRAM when mtk_dramc is not loaded.
+-#   3. Disable mmc@11240000 (SD card slot) for first bring-up stability (root is on eMMC).
+-#   4. Disable modem/CCCI IPC nodes (ccifdriver, cldmadriver, ccci-scp, radio_md_cfg,
+-#      modem_temp_share) so LTE modem hardware does not interfere with initial Ubuntu boot.
++#   3. Keep mmc@11240000 (SD card slot) enabled.
++#   4. Disable ccci-scp and keep the other CCCI nodes enabled for LTE.
++#   5. Keep the native DRM master from binding in simpledrm mode.
+ #
+ # Note: Unlike tb330fu-ubuntu (which runs on CN LK + CN DTBO), TB330XU runs ROW LK + ROW DTBO,
+ # so CN-specific stub nodes (/mt6370_pmu_dts, /panel@0) are NOT needed.
+ set -euo pipefail
+ 
+-[ $# -eq 2 ] || { echo "usage: $0 <stock dtb table> <out dtb table>" >&2; exit 1; }
++[[ $# == 2 || $# == 3 ]] || { echo "usage: $0 <stock dtb table> <out dtb table> [simpledrm|mdrm]" >&2; exit 1; }
+ in=$1
+ out=$2
++mode=${3-mdrm}
++[[ "$mode" == simpledrm || "$mode" == mdrm ]] || { echo "Invalid DRM mode: $mode" >&2; exit 1; }
+ 
+-for cmd in fdtput dtc python3; do
++for cmd in fdtput fdtget dtc python3; do
+     command -v "$cmd" >/dev/null 2>&1 || { echo "missing required tool: $cmd" >&2; exit 1; }
+ done
+ 
+@@ -53,6 +55,20 @@ fdtput "$fdt" /pwrap@1000d000/mt6358-pmic/mt6358regulator/ldo_vdram2 regulator-a
+ fdtput -d "$fdt" /mddriver dvfsrc-vcore-supply
+ fdtput -t s "$fdt" /ccci-scp status disabled
+ 
++# The modem needs exports from mediatek-drm even when simpledrm owns scan-out.
++# ROW DTBO fragment 21 sets status back to "okay". Remove the native master
++# match as well, keeping the separate /mmsys_config@14000000 clock node intact.
++if [[ "$mode" == simpledrm ]]; then
++    master=/soc/dispsys_config@14000000
++    [[ "$(fdtget -t s "$fdt" "$master" compatible)" == mediatek,mt6768-mmsys ]] ||
++        { echo "Unexpected native DRM master" >&2; exit 1; }
++    fdtput -t s "$fdt" "$master" status disabled
++    fdtput -d "$fdt" "$master" compatible
++    [[ "$(fdtget -t s "$fdt" "$master" status)" == disabled &&
++       "$(fdtget -t s -d absent "$fdt" "$master" compatible)" == absent ]] ||
++        { echo "Native DRM master not disabled" >&2; exit 1; }
++fi
++
+ # Re-wrap into Android DT table preserving stock header & entry metadata
+ python3 -I - "$fdt" "$in" "$out" <<'PY'
+ import struct, sys
+diff --git a/scripts/run-docker-build.sh b/scripts/run-docker-build.sh
+index 7902ace..8349bd9 100755
+--- a/scripts/run-docker-build.sh
++++ b/scripts/run-docker-build.sh
+@@ -40,32 +40,31 @@ docker run --rm --platform linux/amd64 \
+     -e TB_DIST="$DIST_DIR" \
+     -e TB_ROOT_LABEL="$LABEL" \
+     -e TB_ROOT_UUID=7292ba20-d80a-45be-8002-000000000024 \
+-    -e VB_SCRIPT="$VB_SCRIPT" \
++    -e VB_SCRIPT="${TB_VENDOR_BOOT_SCRIPT:-$VB_SCRIPT}" \
++    -e TB_OUT_VENDOR_BOOT \
++    -e TB_DEBUG_SELINUX_PERMISSIVE \
++    -e TB_STOCK_VENDOR_BOOT \
+     tb330xu-builder bash -lc '
+         set -euo pipefail
+-        cd /work/tb330fu-ubuntu
++        mkdir -p "$TB_WORK"
++        fu_copy=$(mktemp -d "$TB_WORK/tb330fu-build.XXXXXXXX")
++        trap '\''rm -rf -- "$fu_copy"'\'' EXIT
++        cp -a /work/tb330fu-ubuntu/. "$fu_copy/"
++        cd "$fu_copy"
++        export TB_ROOT="$fu_copy"
+         sed -i "s/Linux on TB330FU/Linux on Tab M11/" kernel-modules/console/tb330fu_con.c
+ 
+-        # Workaround upstream fetch-toolchain.sh nested clang-r510928/clang-r510928/ dir bug
+-        CLANG_DIR=/work/build_work/toolchains/clang-r510928
+-        if [ -x "$CLANG_DIR/clang-r510928/bin/clang" ] && [ ! -x "$CLANG_DIR/bin/clang" ]; then
+-            mv "$CLANG_DIR/clang-r510928/"* "$CLANG_DIR/" && rmdir "$CLANG_DIR/clang-r510928"
+-        fi
+-        if [ ! -x "$CLANG_DIR/bin/clang" ]; then
+-            scripts/kernel/fetch-toolchain.sh || true
+-            if [ -x "$CLANG_DIR/clang-r510928/bin/clang" ] && [ ! -x "$CLANG_DIR/bin/clang" ]; then
+-                mv "$CLANG_DIR/clang-r510928/"* "$CLANG_DIR/" && rmdir "$CLANG_DIR/clang-r510928"
+-            fi
+-        fi
+-        [ -x "$CLANG_DIR/bin/clang" ] || { echo "ERROR: clang not found in $CLANG_DIR/bin/clang"; exit 1; }
++        scripts/kernel/fetch-toolchain.sh
++        test -x "${TB_CLANG:-$TB_WORK/toolchains/clang-r510928/bin}/clang"
+ 
+         scripts/kernel/fetch-kernel-source.sh
+         scripts/kernel/extract-kernel-data.sh
+         scripts/kernel/prepare-kernel-tree.sh
+         scripts/kernel/fetch-upstream.sh
+-        # Workaround pipefail + grep -q SIGPIPE race in upstream build-busybox.sh
+-        sed -i "s#grep -qx \"\$app\"#grep -x \"\$app\" >/dev/null#" scripts/build-busybox.sh
+-        [ -x /work/build_work/busybox/busybox ] || scripts/build-busybox.sh
+-        scripts/build-modules.sh gkiunlock intpol blklog harvest ovl con fb simpledrm panfrost ppmtemp
++        scripts/build-busybox.sh
++        scripts/build-modules.sh gkiunlock intpol ovl con fb simpledrm panfrost
++        if [[ "$VB_SCRIPT" == */build-vendor-boot-tb330fu.sh ]]; then
++            scripts/build-modules.sh blklog harvest
++        fi
+         bash "$VB_SCRIPT"
+     '
+diff --git a/scripts/tb330-fix-charging.sh b/scripts/tb330-fix-charging.sh
+index fa8bd7f..0c1d7d5 100755
+--- a/scripts/tb330-fix-charging.sh
++++ b/scripts/tb330-fix-charging.sh
+@@ -21,7 +21,7 @@
+ #   4. Starts the service immediately (raises limits to 2.0 A / 3.48 A + USB-PD 9V/15W)
+ #
+ # Usage on the tablet:
+-#   curl -fsSL https://raw.githubusercontent.com/teemofoxters/tb330xu-ubuntu/main/scripts/tb330-fix-charging.sh | sudo bash
++#   sudo bash scripts/tb330-fix-charging.sh (from the patched local checkout)
+ set -euo pipefail
+ 
+ [ "$(id -u)" -eq 0 ] || { echo "Run as root (use sudo)"; exit 1; }
+@@ -91,20 +91,9 @@ else
+ fi
+ 
+ echo "=== Installing tb330xu-charger.service ==="
+-cat > /etc/systemd/system/tb330xu-charger.service <<'EOF'
+-[Unit]
+-Description=TB330XU/TB330FU MediaTek Charging Framework + USB-PD Fast Charge
+-After=tb330fu-otg.service
+-Wants=tb330fu-otg.service
+-
+-[Service]
+-Type=oneshot
+-RemainAfterExit=yes
+-ExecStart=/bin/sh -c 'i=0; while [ $i -lt 60 ]; do grep -q "^sc8989x_charger " /proc/modules && grep -q "^tcpci_late_sync " /proc/modules && break; sleep 1; i=$((i+1)); done; for m in adapter_class mtk_charger_algorithm_class mtk_pd_adapter mtk_chg_type_det mtk_charger_framework mtk_pd_charging; do grep -q "^$m " /proc/modules || /sbin/insmod "/usr/lib/tb330fu/modules/$m.ko" || true; done'
+-
+-[Install]
+-WantedBy=multi-user.target
+-EOF
++overlay=$(cd "$(dirname "$0")/../overlay" && pwd)
++install -m 0755 "$overlay/usr/libexec/tb330xu-charger" /usr/libexec/
++install -m 0644 "$overlay/etc/systemd/system/tb330xu-charger.service" /etc/systemd/system/
+ 
+ systemctl daemon-reload
+ systemctl enable tb330xu-charger.service
+@@ -112,11 +101,34 @@ systemctl restart tb330xu-charger.service
+ 
+ echo "=== Waiting 12s for mtk_charger_framework first cycle ==="
+ sleep 12
+-grep -H . \
+-    /sys/class/power_supply/battery/status \
+-    /sys/class/power_supply/battery/current_now \
+-    /sys/class/power_supply/charger/voltage_now \
+-    /sys/class/power_supply/charger/input_current_limit \
+-    /sys/class/power_supply/charger/constant_charge_current 2>/dev/null || true
++supply=/sys/class/power_supply
++fail() { echo "Charging verification failed: $*" >&2; exit 1; }
++read_supply() {
++    local value
++    value=$(cat "$supply/$1") || fail "cannot read $1"
++    [[ -n "$value" ]] || fail "empty $1"
++    printf '%s\n' "$value"
++}
++
++status=$(read_supply battery/status)
++[[ "$status" == Charging ]] || fail "battery is $status"
++current=$(read_supply battery/current_now)
++[[ "$current" =~ ^-?[1-9][0-9]*$ ]] || fail "invalid or zero battery current"
++echo "Battery $status, current_now=$current"
++for field in voltage_now input_current_limit constant_charge_current; do
++    value=$(read_supply "charger/$field")
++    [[ "$value" =~ ^[1-9][0-9]*$ ]] || fail "invalid or inactive charger/$field"
++    echo "charger/$field=$value"
++done
+ 
+-echo "DONE! Fast charging + USB-PD is active and enabled on boot."
++# The USB driver lists supported types and brackets the negotiated one.
++# Voltage and configured current limits alone cannot confirm a PD contract.
++for node in usb/usb_type charger/usb_type; do
++    [[ -e "$supply/$node" ]] || continue
++    types=$(read_supply "$node")
++    if [[ "$types" =~ ^PD(_PPS|_DRP)?$|\[PD(_PPS|_DRP)?\] ]]; then
++        echo "DONE! Charging and USB-PD are active ($node: $types)."
++        exit 0
++    fi
++done
++fail "charging is active but USB-PD negotiation could not be confirmed"
+diff --git a/scripts/tb330-fix-steam.sh b/scripts/tb330-fix-steam.sh
+index ecb56cc..9946c4b 100755
+--- a/scripts/tb330-fix-steam.sh
++++ b/scripts/tb330-fix-steam.sh
+@@ -72,7 +72,7 @@ while [ $# -gt 0 ]; do
+     shift
+ done
+ export PRESSURE_VESSEL_RUNTIME=1
+-export LD_LIBRARY_PATH="$HOME/.local/share/Steam/steamrt64:$HOME/steam-libs/64:$LD_LIBRARY_PATH"
++export LD_LIBRARY_PATH="$HOME/.local/share/Steam/steamrt64:$HOME/steam-libs/64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+ exec "$@"
+ EOF
+         chmod +x "$target"
+diff --git a/scripts/tb330-fix-waydroid.sh b/scripts/tb330-fix-waydroid.sh
+index 7544eab..d280132 100755
+--- a/scripts/tb330-fix-waydroid.sh
++++ b/scripts/tb330-fix-waydroid.sh
+@@ -159,13 +159,23 @@ else:
+ PY
+ 
+ echo "=== 4. Adding shared-PID cleanup hook to waydroid-post-stop.sh ==="
+-if [ -f "$POST_STOP_SH" ] && ! grep -q '# tb330-shared-pid-cleanup' "$POST_STOP_SH"; then
+-    cat >> "$POST_STOP_SH" <<'EOF'
+-
+-# tb330-shared-pid-cleanup
+-pkill -9 -f 'surfaceflinger|servicemanager|hwservicemanager|vndservicemanager|keystore2|keymaster|tombstoned|statsd|android\.|vendor\.waydroid|^zygote|^/system/bin/vold' 2>/dev/null || true
++if [ -f "$POST_STOP_SH" ]; then
++    # Remove the prior shared-PID hook before installing the scoped cleanup.
++    sed -i '/^# tb330-shared-pid-cleanup$/{N;/\npkill -9 -f /d;P;D;}' "$POST_STOP_SH"
++    if ! grep -qx '# tb330-waydroid-cgroup-cleanup' "$POST_STOP_SH"; then
++        cat >> "$POST_STOP_SH" <<'EOF'
++
++# tb330-waydroid-cgroup-cleanup
++find /sys/fs/cgroup -type d -name lxc.payload.waydroid -exec sh -c '
++    for group do
++        if [ -w "$group/cgroup.kill" ]; then
++            printf "1\\n" > "$group/cgroup.kill"
++        fi
++    done
++' sh {} +
+ EOF
+-    chmod 755 "$POST_STOP_SH"
++        chmod 755 "$POST_STOP_SH"
++    fi
+ fi
+ 
+ echo ""
+diff --git a/scripts/tb330fu-postinstall.sh b/scripts/tb330fu-postinstall.sh
+index 2afa089..71cc636 100755
+--- a/scripts/tb330fu-postinstall.sh
++++ b/scripts/tb330fu-postinstall.sh
+@@ -10,7 +10,40 @@
+ # Run on the tablet as root: sudo bash tb330fu-postinstall.sh
+ set -euo pipefail
+ 
+-RAW="https://raw.githubusercontent.com/teemofoxters/tb330xu-ubuntu/main"
++SOURCE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
++if (( $# )); then
++    echo "Usage: $0" >&2
++    exit 2
++fi
++artifact() {
++    local path=$1 destination=$2
++    [[ -f "$SOURCE_ROOT/$path" ]] || { echo "Missing local $path" >&2; return 1; }
++    install -m 0644 "$SOURCE_ROOT/$path" "$destination"
++}
++
++if [[ ! -f "$SOURCE_ROOT/scripts/tb330-fix-charging.sh" ]]; then
++    echo "Run from the local checkout" >&2
++    exit 1
++fi
++fail() { echo "tb330fu-postinstall: $*" >&2; exit 1; }
++config=/etc/default/tb330xu
++read_default() {
++    awk -v key="$1=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
++        END { if (n != 1) exit 1; print value }' "$config"
++}
++TB_USER=$(read_default TB_USER) || fail "missing or duplicate TB_USER"
++TB_DRM_MODE=$(read_default TB_DRM_MODE) || fail "missing or duplicate TB_DRM_MODE"
++case "$TB_USER" in ''|[!a-z_]*|*[!a-z0-9_-]*) fail "invalid TB_USER" ;; esac
++case "$TB_DRM_MODE" in simpledrm|mdrm) ;; *) fail "invalid TB_DRM_MODE" ;; esac
++entry=$(getent passwd "$TB_USER") || fail "unknown account $TB_USER"
++IFS=: read -r account _ uid _ _ home _ <<< "$entry"
++[[ "$account" == "$TB_USER" && "$uid" =~ ^[1-9][0-9]*$ &&
++   "$home" =~ ^/home/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$ && -d "$home" ]] || fail "invalid desktop account"
++runtime=/run/user/$uid
++desktop() {
++    runuser -u "$TB_USER" -- env HOME="$home" XDG_RUNTIME_DIR="$runtime" \
++        DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" "$@"
++}
+ 
+ echo "=== 1. Dual touchscreen (Himax + Novatek) ==="
+ cat > /etc/udev/rules.d/90-tb330fu-touch.rules <<'EOF'
+@@ -31,20 +64,25 @@ open(p, "w").write(s)
+ PY
+ fi
+ if [ -f /etc/systemd/system/tb330fu-touchd.service ]; then
+-    sed -i '/^PartOf=/d' /etc/systemd/system/tb330fu-touchd.service
++    sed -i '/^After=tb330fu-gnome\.service$/d; /^PartOf=tb330fu-gnome\.service$/d' /etc/systemd/system/tb330fu-touchd.service
++    if ! grep -qx 'Before=gdm.service gdm3.service display-manager.service' /etc/systemd/system/tb330fu-touchd.service; then
++        sed -i '/^\[Unit\]$/a Before=gdm.service gdm3.service display-manager.service' /etc/systemd/system/tb330fu-touchd.service
++    fi
+ fi
+ 
+ echo "=== 2. Lenovo Tab Pen 1:1 stylus proxy (tb330xu-stylusd) ==="
+-curl -fsSL "$RAW/overlay/usr/local/sbin/tb330xu-stylusd" -o /usr/local/sbin/tb330xu-stylusd
++artifact "overlay/usr/local/sbin/tb330xu-stylusd" "/usr/local/sbin/tb330xu-stylusd"
+ chmod 755 /usr/local/sbin/tb330xu-stylusd
+-curl -fsSL "$RAW/overlay/etc/systemd/system/tb330xu-stylusd.service" -o /etc/systemd/system/tb330xu-stylusd.service
+-curl -fsSL "$RAW/overlay/etc/udev/rules.d/91-lenovo-stylus.rules" -o /etc/udev/rules.d/91-lenovo-stylus.rules
++artifact "overlay/etc/systemd/system/tb330xu-stylusd.service" "/etc/systemd/system/tb330xu-stylusd.service"
++artifact "overlay/etc/udev/rules.d/91-lenovo-stylus.rules" "/etc/udev/rules.d/91-lenovo-stylus.rules"
+ udevadm control --reload-rules
+ 
+ echo "=== 3. Quad AW883xx speakers + MT6358 mic routing ==="
+-rm -f /var/lib/tb330fu/audio-started
+-sed -i 's/if \[ -f "\$MARK" \]; then/if false; then/' /usr/libexec/tb330fu-audio.sh 2>/dev/null || true
+-if [ -f /usr/libexec/tb330fu-audio.sh ] && ! grep -q "aw_dev_0_switch" /usr/libexec/tb330fu-audio.sh; then
++# Migrate the old per-boot PipeWire restart to the active session below.
++if [ -f /usr/libexec/tb330fu-audio.sh ]; then
++    sed -i '\|^runuser -u [^ ]* -- env XDG_RUNTIME_DIR=/run/user/[0-9]* systemctl --user restart pipewire pipewire-pulse wireplumber |d' /usr/libexec/tb330fu-audio.sh
++fi
++if [ -f /usr/libexec/tb330fu-audio.sh ] && ! grep -Fq "aw_dev_\${i}_switch" /usr/libexec/tb330fu-audio.sh; then
+     sed -i 's/^exit 0$//' /usr/libexec/tb330fu-audio.sh
+     cat >> /usr/libexec/tb330fu-audio.sh <<'EOF'
+ 
+@@ -64,16 +102,15 @@ amixer -c 0 cset name='PGA1 Volume' 4 >/dev/null 2>&1 || true
+ amixer -c 0 cset name='PGA2 Volume' 4 >/dev/null 2>&1 || true
+ amixer -c 0 sset 'UL1_CH1 ADDA_UL_CH1' on >/dev/null 2>&1 || true
+ amixer -c 0 sset 'UL1_CH2 ADDA_UL_CH2' on >/dev/null 2>&1 || true
+-runuser -u ubuntu -- env XDG_RUNTIME_DIR=/run/user/1000 systemctl --user restart pipewire pipewire-pulse wireplumber >/dev/null 2>&1 || true
+ exit 0
+ EOF
+ fi
+ mkdir -p /etc/pipewire/pipewire.conf.d
+-curl -fsSL "$RAW/overlay/etc/pipewire/pipewire.conf.d/20-tb330xu-mic-dsp.conf" -o /etc/pipewire/pipewire.conf.d/20-tb330xu-mic-dsp.conf
++artifact "overlay/etc/pipewire/pipewire.conf.d/20-tb330xu-mic-dsp.conf" "/etc/pipewire/pipewire.conf.d/20-tb330xu-mic-dsp.conf"
+ 
+ echo "=== 4. Native GNOME 46 lock screen (gdm3 without CONFIG_VT) ==="
+ DEBIAN_FRONTEND=noninteractive apt-get update -qq
+-DEBIAN_FRONTEND=noninteractive apt-get install -y gdm3 flatpak gnome-software-plugin-flatpak xdg-desktop-portal-gnome libfuse2t64
++DEBIAN_FRONTEND=noninteractive apt-get install -y gdm3 dconf-cli flatpak gnome-software-plugin-flatpak xdg-desktop-portal-gnome libfuse2t64
+ usermod -aG render,video gdm
+ mkdir -p /etc/systemd/system/gdm3.service.d
+ cat > /etc/systemd/system/gdm3.service.d/tb330xu.conf <<'EOF'
+@@ -81,32 +118,35 @@ cat > /etc/systemd/system/gdm3.service.d/tb330xu.conf <<'EOF'
+ After=tb330fu-gpu.service tb330fu-touchd.service tb330xu-stylusd.service
+ Wants=tb330fu-gpu.service tb330fu-touchd.service tb330xu-stylusd.service
+ EOF
+-cat > /etc/gdm3/custom.conf <<'EOF'
+-[daemon]
+-WaylandEnable=true
+-AutomaticLoginEnable=true
+-AutomaticLogin=ubuntu
+-EOF
+-cat > /usr/local/bin/tb330-lock-on-boot <<'EOF'
+-#!/bin/sh
+-i=0
+-while [ $i -lt 75 ]; do
+-    if dbus-send --session --print-reply --dest=org.gnome.ScreenSaver /org/gnome/ScreenSaver org.gnome.ScreenSaver.Lock >/dev/null 2>&1; then
+-        exit 0
+-    fi
+-    sleep 0.2
+-    i=$((i + 1))
+-done
+-EOF
+-chmod +x /usr/local/bin/tb330-lock-on-boot
+-cat > /etc/xdg/autostart/tb330-lock-on-boot.desktop <<'EOF'
+-[Desktop Entry]
+-Type=Application
+-Name=Lock Screen on Boot
+-Exec=/usr/local/bin/tb330-lock-on-boot
+-OnlyShowIn=GNOME;
+-X-GNOME-Autostart-Phase=Application
+-EOF
++# Keep unrelated GDM settings while forcing manual login on every run.
++python3 - <<'PYCONF'
++from pathlib import Path
++import re
++
++path = Path("/etc/gdm3/custom.conf")
++lines = path.read_text().splitlines() if path.exists() else []
++result = []
++daemon = found = False
++for line in lines:
++    if line.strip().startswith("["):
++        daemon = line.strip() == "[daemon]"
++        if daemon:
++            if found:
++                raise SystemExit("duplicate GDM daemon section")
++            found = True
++            result.extend([line, "AutomaticLoginEnable=false", "TimedLoginEnable=false"])
++            continue
++    if daemon and re.match(r"\s*(?:AutomaticLogin|TimedLogin)(?:Enable)?\s*=", line, re.I):
++        continue
++    result.append(line)
++if not found:
++    result.extend(["[daemon]", "WaylandEnable=true", "AutomaticLoginEnable=false", "TimedLoginEnable=false"])
++path.write_text("\n".join(result) + "\n")
++PYCONF
++legacy=/etc/xdg/autostart/tb330-lock-on-boot.desktop
++if [[ -f "$legacy" ]] && grep -Fxq 'Exec=/usr/local/bin/tb330-lock-on-boot' "$legacy"; then
++    rm -f -- "$legacy"
++fi
+ # Re-enable GNOME lock screen (disabled by default in upstream rootfs gsettings)
+ mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+ cat > /etc/dconf/profile/user <<'EOF'
+@@ -120,22 +160,18 @@ disable-lock-screen=false
+ [org/gnome/desktop/screensaver]
+ lock-enabled=true
+ EOF
+-dconf update 2>/dev/null || true
+-if [ -S /run/user/1000/bus ]; then
+-    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+-        gsettings set org.gnome.desktop.lockdown disable-lock-screen false 2>/dev/null || true
+-    sudo -u ubuntu env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+-        gsettings set org.gnome.desktop.screensaver lock-enabled true 2>/dev/null || true
++dconf update
++if [[ -S "$runtime/bus" ]]; then
++    desktop gsettings set org.gnome.desktop.lockdown disable-lock-screen false
++    desktop gsettings set org.gnome.desktop.screensaver lock-enabled true
++    desktop systemctl --user restart pipewire pipewire-pulse wireplumber
+ fi
+ 
+-echo "=== 5. Fast charging / USB-PD (MediaTek charging framework) ==="
+-curl -fsSL "$RAW/scripts/tb330-fix-charging.sh" | bash || true
+-
+-echo "=== 6. Flathub + GKI bwrap wrapper ==="
++echo "=== 5. Flathub + GKI bwrap wrapper ==="
+ flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+ [ -f /usr/bin/bwrap.real ] || mv /usr/bin/bwrap /usr/bin/bwrap.real
+ chmod 4755 /usr/bin/bwrap.real
+-curl -fsSL "$RAW/scripts/bwrap-gki-wrapper.py" -o /usr/bin/bwrap
++artifact "scripts/bwrap-gki-wrapper.py" "/usr/bin/bwrap"
+ chmod 755 /usr/bin/bwrap
+ 
+ udevadm control --reload-rules && udevadm trigger --subsystem-match=input
+@@ -143,4 +179,7 @@ systemctl daemon-reload
+ systemctl disable tb330fu-gnome.service 2>/dev/null || true
+ systemctl enable gdm3.service tb330fu-touchd.service tb330xu-stylusd.service tb330fu-audio.service
+ systemctl restart tb330fu-touchd.service 2>/dev/null || true
++echo "=== 6. Fast charging / USB-PD (MediaTek charging framework) ==="
++bash "$SOURCE_ROOT/scripts/tb330-fix-charging.sh"
++
+ echo "DONE! Rebooting is recommended (sudo reboot)."
+diff --git a/scripts/verify-vendor-boot-tb330xu.py b/scripts/verify-vendor-boot-tb330xu.py
+new file mode 100644
+index 0000000..629fc96
+--- /dev/null
++++ b/scripts/verify-vendor-boot-tb330xu.py
+@@ -0,0 +1,296 @@
++#!/usr/bin/env python3
++"""Verify the padded XU vendor_boot, using the actual header, fragments and cpio."""
++import argparse
++import gzip
++import hashlib
++import os
++from pathlib import Path
++import re
++import stat
++import struct
++import subprocess
++import sys
++import tempfile
++
++
++def check(ok, message):
++    if not ok:
++        raise SystemExit("Unsafe vendor_boot: " + message)
++
++
++def unpack(image, work, mode):
++    check(image.stat().st_size == 67108864, "wrong partition size")
++    data = image.read_bytes()
++    # Android vendor boot v4 header and vendor_ramdisk_table_entry_v4.
++    magic, version, page, _, _, rd_size, cmd = struct.unpack_from("<8s5I2048s", data)
++    check((magic, version, page) == (b"VNDRBOOT", 4, 4096), "unexpected header")
++    header, dtb_size, _, table_size, count, stride, cfg_size = struct.unpack_from("<IIQ4I", data, 2096)
++    check((header, table_size, count, stride) == (2128, 324, 3, 108), "expected exactly 3 fragments")
++
++    def aligned(size):
++        return (size + page - 1) // page * page
++
++    dtb = page + aligned(rd_size)
++    table = dtb + aligned(dtb_size)
++    config = table + aligned(table_size)
++    check(config + cfg_size <= len(data) and not any(data[config + cfg_size:]), "invalid padding")
++    check(dtb_size and data[dtb:dtb + dtb_size] == (work / "dtb_table.bin").read_bytes(), "DTB mismatch")
++    bootconfig = data[config:config + cfg_size]
++    check(bootconfig == (work / "unpack/bootconfig").read_bytes(), "bootconfig mismatch")
++    cmd = cmd.rstrip(b"\0")
++    check([arg for arg in cmd.split() if arg.startswith(b"rdinit=")] == [b"rdinit=/tb330fu-init"],
++          "missing or ambiguous launcher")
++    if mode != "mdrm" or os.getenv("TB_DEBUG_SELINUX_PERMISSIVE") != "1":
++        check(not re.search(rb'(?:enforcing\s*=\s*"?0|androidboot\.selinux\s*=\s*"?permissive)',
++                            cmd + b"\n" + bootconfig), "permissive SELinux in release")
++
++    offset = 0
++    fragments = []
++    for index, expected in enumerate(((1, b""), (2, b"recovery"), (1, b"init_boot"))):
++        size, start, kind, name = struct.unpack_from("<3I32s", data, table + index * stride)
++        check(size and start == offset and (kind, name.rstrip(b"\0")) == expected,
++              f"bad ramdisk entry {index}")
++        fragment = data[page + start:page + start + size]
++        source = work / (f"unpack/vendor_ramdisk{index:02}" if index < 2 else "fragment02.lz4")
++        check(fragment == source.read_bytes(), f"fragment {index} differs from build input")
++        fragments.append(fragment)
++        offset += size
++    check(offset == rd_size, "ramdisk size mismatch")
++    return fragments
++
++
++def cpio(fragment):
++    if fragment.startswith(b"07070"):
++        return fragment
++    if fragment.startswith(b"\x1f\x8b"):
++        return gzip.decompress(fragment)
++    return subprocess.check_output(["lz4", "-dc"], input=fragment)
++
++
++def overlay(tree, fragment, label):
++    """Apply one newc archive without ever following recovery's absolute symlinks on the host."""
++    data = cpio(fragment)
++    pos = 0
++    layer = {}
++    while True:
++        header = data[pos:pos + 110]
++        check(re.fullmatch(rb"070701[0-9a-fA-F]{104}", header), f"invalid newc header in {label}")
++        fields = [int(header[i:i + 8], 16) for i in range(6, 110, 8)]
++        mode, links, size, length = fields[1], fields[4], fields[6], fields[11]
++        pos += 110
++        raw = data[pos:pos + length]
++        check(raw.endswith(b"\0") and b"\0" not in raw[:-1], f"invalid name in {label}")
++        name = raw[:-1].decode().removeprefix("./")
++        pos = (pos + length + 3) & ~3
++        check(pos + size <= len(data), f"truncated file in {label}")
++        content = data[pos:pos + size]
++        pos = (pos + size + 3) & ~3
++        if name == "TRAILER!!!":
++            check(not size and not any(data[pos:]), f"trailing archive data in {label}")
++            return layer
++        if name == "." and stat.S_ISDIR(mode):
++            continue
++        check(name not in layer and not {"", ".", ".."}.intersection(name.split("/")),
++              f"duplicate or unsafe path in {label}: {name}")
++        check(stat.S_ISDIR(mode) or (links == 1 and (stat.S_ISREG(mode) or stat.S_ISLNK(mode))),
++              f"unsupported entry {name}")
++        parent = name.rpartition("/")[0]
++        check(not parent or (parent in tree and stat.S_ISDIR(tree[parent][0])), f"invalid parent of {name}")
++        check(not re.search(r"(^|/)tb330fu[_-](blklog|harvest)\.ko($|\.)", name),
++              f"diagnostic module in {label}")
++        # A later directory replaces /bin and /etc symlinks from recovery.
++        tree[name] = layer[name] = (mode, content)
++
++
++def verify_stage1(stage1, mode):
++    subprocess.run(["sh", "-n", stage1], check=True)
++    text = stage1.read_text()
++    for key in ("RELEASE_BOOT", "BLKLOG", "HARVEST_SECONDS", "HARVEST_FALLBACK_SECONDS", "DEADMAN_SECONDS"):
++        setting = key + ("=1" if key == "RELEASE_BOOT" else "=0")
++        check(re.findall(rf"(?m)^.*\b{key}=.*$", text) == [setting], f"invalid {setting}")
++    check(not re.search(r"sysrq|panic|expdb|mmcblk0p6\b|tb330fu[_-](blklog|harvest)", text, re.I),
++          "diagnostic code in stage1")
++    assignments = [line for line in text.splitlines() if not line.lstrip().startswith(("#", "kmsg "))
++                   and re.search(r"\bDIRECT_SESSION=", line)]
++    check(assignments == ["DIRECT_SESSION=0"], "invalid DIRECT_SESSION=0")
++    if mode == "mdrm":
++        # Generated from reviewed external stage1 at 118bf0b6, with XU patches.
++        check(hashlib.sha256(stage1.read_bytes()).hexdigest() ==
++              "30504347902ad85f05883f32f32a376e514762f123cd2acdc2296318b568d2da", "unreviewed MDRM stage1")
++
++
++def verify_modules(release, fu, mode, platform, tree):
++    lists = {Path(name).name: tree[name][1] for name in release if name.startswith("lib/modules/modules.load")}
++    if mode == "mdrm":
++        check(set(lists) == {"modules.load.native"}, "wrong MDRM load lists")
++        # Reviewed upstream manifest with extcon-mtk-usb moved immediately before tcpci_late_sync.
++        check(hashlib.sha256(lists["modules.load.native"]).hexdigest() ==
++              "e556d6bfed7473c5968830c4c7ce3cf284ef4573672c2baf14f238a7eab6348d", "MDRM load order mismatch")
++        expected = set(lists["modules.load.native"].decode().splitlines())
++        check(len(expected) == 154 and "mediatek-drm.ko" in expected, "wrong MDRM closure")
++    else:
++        expected_lists = {name: (fu / name).read_bytes() for name in
++                          ("modules.load.native", "modules.load.display", "modules.load.extra")}
++        expected_lists["modules.load.extra"] += b"nvt_36523n.ko\n"
++        check(lists == expected_lists, "simpledrm load order mismatch")
++        expected = set((fu / "modules.vendor").read_text().splitlines())
++        expected.update(("tb330fu_ovl.ko", "tb330fu_con.ko", "tb330fu_fb.ko", "simpledrm.ko", "tb330fu_intpol.ko"))
++    check({name for name in release if name.endswith(".ko")} ==
++          {"lib/modules/" + name for name in expected}, "unexpected or missing packaged module")
++    # The MDRM manifest includes the OTG chain. SimpleDRM stages it late
++    # from the merged ramdisk, including files supplied only by platform.
++    def otg_modules(script):
++        matches = re.findall(r'^OTG_MODULES="\$\{OTG_MODULES:-([^}]+)\}"$', script, re.M)
++        check(len(matches) == 1 and matches[0].split(), "invalid OTG_MODULES")
++        return [name + ".ko" for name in matches[0].split()]
++
++    otg = otg_modules((fu / "stage1.sh").read_text())
++    if mode == "simpledrm":
++        check(otg_modules(tree["etc/stage1.sh"][1].decode()) == otg, "changed OTG_MODULES")
++    else:
++        check(set(otg) <= expected, "missing native OTG module")
++    required = expected.union(otg)
++    for order in lists.values():
++        required.update(order.decode().splitlines())
++    for name in required:
++        path = "lib/modules/" + name
++        check(path in tree and stat.S_ISREG(tree[path][0]) and tree[path][1], f"unavailable module {name}")
++        if name not in expected:
++            check(platform.get(path) == tree[path], f"changed platform module {name}")
++
++
++def verify_stage1_conf(raw, stage1_text):
++    try:
++        text = raw.decode()
++    except UnicodeDecodeError as exc:
++        check(False, f"non-UTF-8 stage1.conf: {exc}")
++    allowed = {"PROFILE", "ROOT_SELECTOR", "ROOT_SOURCE", "ROOT_UUID",
++               "ROOTFS_MIN_SECTORS", "MMC_DISCOVERY_TIMEOUT"}
++    values = {}
++    for line in text.splitlines():
++        stripped = line.strip()
++        if not stripped or stripped.startswith("#"):
++            continue
++        match = re.fullmatch(r"([A-Z_][A-Z0-9_]*)=([A-Za-z0-9_.:=-]*)", line)
++        check(bool(match), f"malformed stage1.conf line: {line!r}")
++        key, val = match.groups()
++        check(key in allowed and key not in values, f"unexpected or duplicate stage1.conf key: {key}")
++        values[key] = val
++    check(values.get("ROOT_SOURCE") == "internal", f"unsafe ROOT_SOURCE: {values.get('ROOT_SOURCE')!r}")
++    expected_uuid = os.environ.get("TB_ROOT_UUID", "7292ba20-d80a-45be-8002-000000000024")
++    check(bool(re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", expected_uuid))
++          and values.get("ROOT_UUID") == expected_uuid, f"invalid ROOT_UUID: {values.get('ROOT_UUID')!r}")
++    expected_label = os.environ.get("TB330XU_ROOT_LABEL", "TB330XU_UBUNTU")
++    check(bool(re.fullmatch(r"[A-Za-z0-9_.-]{1,16}", expected_label))
++          and values.get("ROOT_SELECTOR") == f"LABEL={expected_label}"
++          and f"LABEL={expected_label}" in stage1_text,
++          f"invalid ROOT_SELECTOR: {values.get('ROOT_SELECTOR')!r}")
++    min_sectors = values.get("ROOTFS_MIN_SECTORS", "")
++    check(min_sectors.isdigit() and int(min_sectors) >= 8388608,
++          f"invalid ROOTFS_MIN_SECTORS: {min_sectors!r}")
++    if "MMC_DISCOVERY_TIMEOUT" in values:
++        timeout = values["MMC_DISCOVERY_TIMEOUT"]
++        check(timeout.isdigit() and int(timeout) > 0, f"invalid MMC_DISCOVERY_TIMEOUT: {timeout!r}")
++
++
++def verify_load_sequence(tree, mode, sequence_path):
++    def list_from_tree(name):
++        path = "lib/modules/" + name
++        check(path in tree and stat.S_ISREG(tree[path][0]), f"missing ramdisk list {name}")
++        items = [line for line in tree[path][1].decode().splitlines() if line and not line.startswith("#")]
++        check(bool(items), f"empty ramdisk list {name}")
++        return items
++
++    if mode == "mdrm":
++        expected_boot = list_from_tree("modules.load.native")
++    else:
++        expected_boot = (list_from_tree("modules.load.display") + ["tb330fu_intpol.ko"]
++                         + list_from_tree("modules.load.native") + list_from_tree("modules.load.extra"))
++    seq = [line.strip() for line in Path(sequence_path).read_text().splitlines()
++           if line.strip() and not line.lstrip().startswith("#")]
++    check(len(seq) >= len(expected_boot),
++          f"loadsim sequence shorter than ramdisk boot list ({len(seq)} < {len(expected_boot)})")
++    for expected_name, entry in zip(expected_boot, seq):
++        path = Path(entry)
++        check(path.name == expected_name,
++              f"loadsim module mismatch: expected {expected_name}, got {path.name}")
++        check(path.is_file(), f"loadsim module missing on disk: {path}")
++        ramdisk_path = "lib/modules/" + expected_name
++        check(ramdisk_path in tree and stat.S_ISREG(tree[ramdisk_path][0]),
++              f"missing ramdisk module {expected_name}")
++        check(hashlib.sha256(path.read_bytes()).digest() == hashlib.sha256(tree[ramdisk_path][1]).digest(),
++              f"loadsim module digest mismatch for {expected_name}")
++    boot_names = set(expected_boot)
++    for extra in seq[len(expected_boot):]:
++        check(Path(extra).name not in boot_names, f"duplicate boot module in loadsim tail: {extra}")
++
++
++def verify_ramdisks(fragments, boot, stage, fu, mode, load_sequence=None):
++    tree = {}
++    platform = overlay(tree, fragments[0], "platform")
++    overlay(tree, fragments[1], "recovery")
++    release = overlay(tree, fragments[2], "init_boot")
++    expected = {p.relative_to(stage).as_posix() for p in stage.rglob("*")}
++    check(set(release) == expected, "cpio inventory mismatch")
++    for name, (bits, content) in release.items():
++        src = stage / name
++        check(src.lstat().st_mode == bits, f"changed mode or type {name}")
++        if stat.S_ISLNK(bits):
++            check(os.readlink(src).encode() == content, f"changed link {name}")
++        elif stat.S_ISREG(bits):
++            check(src.read_bytes() == content, f"changed file {name}")
++
++    # The kernel unpacks boot-debug last. Stock /init legitimately replaces
++    # /init, but rdinit must still point at our identical launcher copy.
++    overlay(tree, boot, "boot-debug")
++    for name, entry in release.items():
++        if name != "init":
++            check(tree[name] == entry, f"boot-debug replaced {name}")
++    for name in ("init", "tb330fu-init", "bin/busybox", "etc/stage1.sh"):
++        check(name in release and stat.S_ISREG(tree[name][0]) and tree[name][0] & 0o100
++              and tree[name][1], f"missing executable {name}")
++    check(tree["tb330fu-init"] == release["init"], "changed rdinit launcher")
++    check(hashlib.sha256(tree["init"][1]).hexdigest() ==
++          "61f3c914bc9b5a4813b51959d454b39bbb4109c3bf6764477c41516aebc54fcb", "wrong boot-debug init")
++    if mode == "mdrm":
++        check(tree.get("bin/switch_root") == (stat.S_IFLNK | 0o777, b"busybox"), "incorrect switch_root link")
++    else:
++        check("etc/tb330fu-stage1.conf" in release and stat.S_ISREG(tree["etc/tb330fu-stage1.conf"][0]),
++              "missing root selector")
++        verify_stage1_conf(tree["etc/tb330fu-stage1.conf"][1], tree["etc/stage1.sh"][1].decode())
++    verify_stage1(stage / "etc/stage1.sh", mode)
++    verify_modules(release, fu, mode, platform, tree)
++    if load_sequence is not None:
++        verify_load_sequence(tree, mode, load_sequence)
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("mode", choices=("simpledrm", "mdrm"))
++    parser.add_argument("image", type=Path)
++    parser.add_argument("work", type=Path)
++    parser.add_argument("fu", type=Path)
++    parser.add_argument("--stage-dir", type=Path)
++    stock = Path(__file__).resolve().parents[1] / "stock_xu"
++    if "TB_STOCK_VENDOR_BOOT" in os.environ:
++        stock = Path(os.environ["TB_STOCK_VENDOR_BOOT"]).parent
++    firmware = Path(os.getenv("TB_FIRMWARE", stock))
++    if not (firmware / "boot-debug.img").is_file():
++        firmware = stock
++    parser.add_argument("--boot-debug", type=Path, default=firmware / "boot-debug.img")
++    parser.add_argument("--verify-load-sequence", type=Path)
++    args = parser.parse_args()
++    work = args.stage_dir or args.work / ("stage-xu-mdrm" if args.mode == "mdrm" else "vendor-boot")
++    check(args.boot_debug.is_file(), f"missing {args.boot_debug}")
++    with tempfile.TemporaryDirectory() as tmp:
++        unpacker = args.fu / "third_party/mkbootimg/unpack_bootimg.py"
++        subprocess.run([sys.executable, "-I", unpacker, "--boot_img", args.boot_debug, "--out", tmp],
++                       stdout=subprocess.DEVNULL, check=True)
++        verify_ramdisks(unpack(args.image, work, args.mode), (Path(tmp) / "ramdisk").read_bytes(),
++                        work / "stage", args.fu / "vendor-boot", args.mode,
++                        load_sequence=args.verify_load_sequence)
++    print(f"PASS {args.mode} vendor_boot: DTB, 3 fragments + boot-debug, init, release stage1, modules + OTG")
++
++
++if __name__ == "__main__":
++    main()

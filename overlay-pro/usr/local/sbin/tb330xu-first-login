@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# First login without a password that every tablet shares. The image ships with the desktop account locked. Before the
+# first login screen appears, this program gives the account a one-time password that only this tablet has and shows it
+# on that screen. The password is already expired, so GDM asks for a new one before the desktop opens.
+# tb330xu-first-login.service runs it at each boot until the owner has chosen a password.
+set -euo pipefail
+umask 077
+
+CONF=/etc/default/tb330xu                           # TB_USER=<desktop account>
+FLAG=/var/lib/tb330xu/first-login                   # empty: nothing set yet; else the hash of the one-time password
+BANNER=/usr/share/gdm/dconf/95-tb330xu-first-login  # gdm.service compiles this folder into the login screen settings
+BANNER_NEW=/usr/share/gdm/tb330xu-first-login.new   # not in that folder: a partial file there would stop GDM
+
+die() { echo "tb330xu-first-login: $*" >&2; exit 1; }
+note() { echo "tb330xu-first-login: $*"; }
+
+put() { # mode path temporary-path; content on stdin. After a power cut there is the complete file or none
+    if cat > "$3" && chmod "$1" "$3" && sync -- "$3" && mv -fT -- "$3" "$2" && sync -- "${2%/*}"; then return 0; fi
+    rm -f -- "$3"
+    return 1
+}
+
+new_password() { # prints an easily typed word (36 bits) and its SHA-512 hash
+    perl -e '
+        open(my $random, "<:raw", "/dev/random") or die "/dev/random: $!\n";
+        sub pick {      # n characters, each member of the set equally likely
+            my ($n, @set) = @_;
+            my $out = "";
+            while (length $out < $n) {
+                read($random, my $byte, 1) == 1 or die "/dev/random: $!\n";
+                $out .= $set[ord($byte) % @set] if ord($byte) < 256 - 256 % @set;
+            }
+            return $out;
+        }
+        my $word = pick(8, grep { !/[ilo]/ } "a" .. "z");
+        my $salt = pick(16, ".", "/", 0 .. 9, "A" .. "Z", "a" .. "z");
+        print $word, " ", crypt($word, "\$6\$$salt\$") // "", "\n";'
+}
+
+banner() { # word
+    cat <<TEXT
+[org/gnome/login-screen]
+banner-message-enable=true
+banner-message-text='รหัสผ่านสำหรับเข้าใช้ครั้งแรก / Password for the first login:\n$1\nใช้ได้ครั้งเดียว แล้วต้องตั้งรหัสผ่านใหม่ / It works once, then you choose your own.'
+TEXT
+}
+
+expire() { # account
+    passwd -e "$1" > /dev/null && return 0
+    usermod -p '!' "$1"
+    die "cannot make the one-time password of $1 expire; the account is locked again"
+}
+
+provision() { # account
+    local out word hash
+    out=$(new_password) || die "cannot make a one-time password"
+    read -r word hash <<< "$out"
+    [[ $word =~ ^[a-z]{8}$ && $hash =~ ^\$6\$[./0-9A-Za-z]{16}\$[./0-9A-Za-z]{86}$ ]] || die "cannot hash the one-time password"
+    banner "$word" | put 0644 "$BANNER" "$BANNER_NEW" || die "cannot write $BANNER"
+    # On disk before it is set: after a power cut the next boot must not take it for a password chosen by the owner.
+    put 0600 "$FLAG" "$FLAG.new" <<< "$hash" || die "cannot write $FLAG"
+    chpasswd -e <<< "$1:$hash" || die "cannot set the one-time password of $1"
+    expire "$1"
+    note "one-time password set for $1; the login screen shows it"
+}
+
+main() {
+    local name pentry uid gid home entry field given
+    [[ $EUID -eq 0 ]] || die "run as root"
+    [[ -e $FLAG ]] || return 0
+    [[ -r $CONF ]] || die "cannot read $CONF"
+    name=$(awk -F= '$1 == "TB_USER" { n++; v = substr($0, 9) } END { if (n != 1 || v == "") exit 1; print v }' "$CONF") \
+        || die "$CONF needs exactly one valid line TB_USER=<name of the desktop account>"
+    [[ $name =~ ^[a-z_][a-z0-9_-]*$ && $name != root ]] \
+        || die "$CONF needs exactly one valid non-root desktop account (got '$name')"
+    pentry=$(getent passwd "$name") || die "unknown account $name (TB_USER in $CONF)"
+    IFS=: read -r _ _ uid gid _ home _ <<< "$pentry"
+    [[ $uid =~ ^[1-9][0-9]{3,}$ && $gid =~ ^[1-9][0-9]*$ && $home =~ ^/home/[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] \
+        || die "$name (TB_USER in $CONF) is not a normal desktop user: uid=$uid gid=$gid home=$home"
+    entry=$(getent shadow "$name") || die "unknown shadow entry for $name (TB_USER in $CONF)"
+    IFS=: read -r _ field _ <<< "$entry"
+    given=$(<"$FLAG")
+    if [[ $field == '!' ]]; then
+        provision "$name"               # as shipped, or cut off before the password was set
+    elif [[ -n $given && $field == "$given" ]]; then
+        expire "$name"                  # not used yet, or cut off before it was made to expire
+    else
+        rm -f -- "$BANNER"
+        rm -f -- "$FLAG"
+        note "$name no longer uses the one-time password; nothing left to do"
+    fi
+}
+
+main

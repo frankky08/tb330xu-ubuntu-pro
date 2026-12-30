@@ -1,0 +1,392 @@
+name: Build and test TB330XU Ubuntu
+
+'on':
+  workflow_dispatch:
+    inputs:
+      build_mdrm:
+        description: Use the native MediaTek DRM vendor boot variant
+        type: boolean
+        default: false
+      publish_release:
+        description: Publish the tested package as a GitHub Release
+        type: boolean
+        default: false
+      confirm_hw_verified:
+        description: Confirm this revision and DRM mode passed tablet checks including Panfrost and 90 Hz
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TB_DRM_MODE: ${{ inputs.build_mdrm && 'mdrm' || 'simpledrm' }}
+      TB_DEBUG_SELINUX_PERMISSIVE: '0'
+    steps:
+      - name: Reclaim runner disk space
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost
+          docker system prune -af
+          df -h "$RUNNER_TEMP"
+      - name: Check out project
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out audited TB330XU
+        uses: actions/checkout@v4
+        with:
+          repository: teemofoxters/tb330xu-ubuntu
+          ref: 22389c10eadf36db43d23a5d74061656f3b24229
+          path: upstream/tb330xu
+          persist-credentials: false
+      - name: Check out audited TB330FU
+        uses: actions/checkout@v4
+        with:
+          repository: Barley-Project/tb330fu-ubuntu
+          ref: 684d207fbe7fc3b8a3d7c704c949055f8787daf9
+          path: upstream/tb330fu
+          persist-credentials: false
+      - name: Prepare build workspaces
+        run: |
+          build=$(mktemp -d "$RUNNER_TEMP/tb330-build.XXXXXXXX")
+          mkdir -p "$build/tb330fu-ubuntu"
+          git -C upstream/tb330xu archive HEAD | tar -x -C "$build"
+          git -C upstream/tb330fu archive HEAD | tar -x -C "$build/tb330fu-ubuntu"
+          bash patches/apply-upstream-fixes.sh --tb330xu "$build" --tb330fu "$build/tb330fu-ubuntu"
+          echo "TB_BUILD=$build" >> "$GITHUB_ENV"
+      - name: Check for writes to protected partitions
+        run: |
+          python3 - "$TB_BUILD" <<'PY'
+          from pathlib import Path
+          import re
+          import shlex
+          import sys
+
+          names = (r"(?:boot|vendor_boot|init_boot|super|expdb|md1img|nvram|nvdata|nvcfg|"
+                   r"protect1|protect2|proinfo|persist|seccfg|preloader|lk|dtbo|vbmeta)(?:_[ab])?")
+          name = rf"(?<![\w.-]){names}(?![\w.-])"
+          block = rf"(?:/dev/(?:[^\s\"';]*/)?by-(?:name|partlabel)/|PARTLABEL=){names}(?![\w.-])"
+          writes = [re.compile(rule, re.I) for rule in (
+              rf"\bfastboot\b[^;|&\n]*\b(?:flash(?:all)?|erase|format(?::[\w:]+)?)\s+[^;|&\n]*{name}",
+              rf"\b(?:flash_image|erase_image|fastbootd|mtk)\s+[^;|&\n]*{name}",
+              rf"(?:\bof\s*=|(?<![<>])>>?|\btee\s+(?:-[\w-]+\s+)*)\s*[\"']?{block}",
+              rf"\b(?:blkdiscard|wipefs|mkfs(?:[.]\w+)?|mke2fs|sfdisk|parted)\b[^;|&\n]*{block}",
+              rf"\b(?:cp|mv|install)\b[^;\n]*\s[\"']?{block}[\"']?\s*(?:$|[;#|&])",
+              rf"\b(?:f?open(?:64)?)\s*\(\s*[\"']{block}[\"']\s*,\s*(?:[\"'](?:[wax]|r[bt]?\+)|[^)]*\bO_(?:WRONLY|RDWR|TRUNC))",
+          )]
+          device = re.compile(block, re.I)
+
+          def unsafe(command):
+              if any(rule.search(command) for rule in writes):
+                  return True
+              if not device.search(command) or not re.search(r"\bmount\b", command):
+                  return False
+              return bool(re.search(r"\brw\b", command) or not re.search(
+                  r"(?:-o\s*|,)[\"'\s,]*ro(?=[, \"'\t]|$)|\s(?:-r|--read-only)\s|\bMS_RDONLY\b", command
+              ))
+
+          # Keep quoted arguments and C open() flags (O_CREAT | O_WRONLY) intact.
+          tokens = re.compile(
+              r'''\\.|'[^']*'|"(?:\\.|[^"\\])*"|\bf?open(?:64)?\s*\([^)]*\)|'''
+              r'''(?P<comment>(?<![^\s;|&])#)|(?P<end>;|&&|\|\|?)'''
+          )
+
+          def commands(line):
+              start = 0
+              in_pipe = False
+              for token in tokens.finditer(line):
+                  if token.lastgroup:
+                      sep = token.group(0) if token.lastgroup == "end" else ""
+                      yield line[start:token.start()].strip(), in_pipe or sep == "|"
+                      if token.lastgroup == "comment":
+                          return
+                      in_pipe = sep == "|"
+                      start = token.end()
+              yield line[start:].strip(), in_pipe
+
+          variable = re.compile(r"\$(?:\{([A-Za-z_]\w*)(?::?[?=-]([^{}]*))?\}|([A-Za-z_]\w*))")
+          prefix = re.compile(r"^(?:(?:then|do|else)\s+)?(?:(?P<decl>export|readonly|local|declare)(?:\s+-[a-zA-Z]+)*\s+)?(?=[A-Za-z_]\w*=)")
+
+          def resolve(lines):
+              # Follow simple assignments and aliases within this source only.
+              # No evaluation of substitutions, sourcing or execution.
+              values = {}
+
+              def expand(text, env):
+                  return variable.sub(lambda m: env.get(m[1] or m[3], m[2] or m[0]), text)
+
+              for line in lines:
+                  for command, piped in commands(line):
+                      match = prefix.match(command)
+                      if match:
+                          try:
+                              words = shlex.split(command[match.end():])
+                          except ValueError:
+                              words = []
+                          decl = bool(match.group("decl"))
+                          local = dict(values)
+                          rest = []
+                          for index, word in enumerate(words):
+                              key, sep, value = word.partition("=")
+                              if sep and re.fullmatch(r"[A-Za-z_]\w*", key):
+                                  local[key] = expand(value, local)
+                                  continue
+                              if decl and re.fullmatch(r"[A-Za-z_]\w*", word):
+                                  continue
+                              rest = words[index:]
+                              break
+                          if decl or not rest:
+                              if not piped:
+                                  values = local
+                              yield expand(command, values)
+                          else:
+                              parent = expand(command, values)
+                              yield parent
+                              scoped = expand(command, local)
+                              if scoped != parent:
+                                  yield scoped
+                          continue
+                      yield expand(command, values)
+
+          def findings(source):
+              source = re.sub(r"\\\n[ \t]*", " ", source)
+              lines = [line.strip() for line in source.splitlines()
+                       if line.strip() and not line.lstrip().startswith("#")]
+              for line in resolve(lines):
+                  if unsafe(line):
+                      yield line
+                  if re.match(r"^What\s*=", line) and device.search(line):
+                      options = [s.partition("=")[2].split(",") for s in lines if re.match(r"^Options\s*=", s)]
+                      if not options or "ro" not in options[-1] or "rw" in options[-1]:
+                          yield line
+                  if line.startswith(("/dev/", "PARTLABEL=")) and device.match(line):
+                      fields = line.split()
+                      if len(fields) >= 4 and unsafe("mount -o " + fields[3] + " " + fields[0]):
+                          yield line
+
+          # Build inert samples as data so the workflow can scan its own source.
+          disk = "/dev/block/by-name/"
+          label = "/dev/disk/by-partlabel/"
+          bad = [" ".join(("fastboot", "flash", "nvdata")), "dd of=" + disk + "expdb",
+                 " ".join(("fastboot", "erase", "boot_a")), "mount " + label + "protect1 /mnt",
+                 "mount -o rw " + disk + "super /mnt", "What=" + disk + "boot_b\nOptions=defaults",
+                 'open("' + disk + 'nvram", O_RDWR)',
+                 'open("' + disk + 'nvram", O_CREAT | O_WRONLY)']
+          good = ["mount -o ro,noload " + label + "protect1 /mnt", "dd if=" + disk + "expdb"]
+          assign = 'DEV="' + disk + 'protect1"'
+          bad.extend([assign + '; mount "$DEV" /mnt', assign + '\nmount -o rw ${DEV} /mnt',
+                      assign + '\nALIAS=$DEV\ndd if=/dev/zero of="$ALIAS"',
+                      'export ' + assign + '; echo test > "${DEV}"',
+                      'base=' + label + '\npart=nvdata\nblkdiscard "$base$part"',
+                      assign + '\ntee "$DEV"', assign + '; mount "${DEV:?}" /mnt',
+                      assign + '; dd if=/dev/zero of="${DEV?missing}"',
+                      assign + '; mount "$DEV" /mnt # -o ro',
+                      'if condition; then ' + assign + '; mount "$DEV" /mnt; fi'])
+          good.extend([assign + '; mount -o ro,noload "$DEV" /mnt', assign + '\ndd if="${DEV}"'])
+          multi = 'SRC=' + disk + 'protect1 DST=/mnt'
+          bad.extend([multi + '\nmount "$SRC" "$DST"',
+                      'DST=/mnt ' + assign + '\nmount "$DEV" "$DST"',
+                      'export ' + assign + ' ALIAS=$DEV\nmount "$ALIAS" /mnt',
+                      'SRC=' + disk + 'protect1; SRC=/dev/other true; mount "$SRC" /mnt',
+                      'SRC=' + disk + 'protect1; SRC=/dev/other mount "$SRC" /mnt',
+                      'SRC=' + disk + 'protect1; SRC=/dev/other | cat; mount "$SRC" /mnt',
+                      'SRC=' + disk + 'protect1; cat | SRC=/dev/other; mount "$SRC" /mnt',
+                      'SRC=' + disk + 'protect1; export SRC=/dev/other | cat; mount "$SRC" /mnt',
+                      'OUT=' + disk + 'expdb sh -c \'dd of="$OUT"\''])
+          for separator in ("|", "&&", "||", ";"):
+              bad.append(assign + '; mount "$DEV" /mnt' + separator + 'mount -o ro /dev/other /tmp')
+          good.extend([multi + '\nmount -o ro "$SRC" "$DST" | cat',
+                       assign + '; mount -o ro "$DEV" /mnt | mount -o rw /dev/other /tmp',
+                       'SRC=' + disk + 'protect1; SRC=/dev/other mount -o ro "$SRC" /mnt',
+                       'SRC=' + disk + 'protect1; SRC=/dev/other; mount "$SRC" /mnt'])
+          if not all(any(findings(s)) for s in bad) or any(any(findings(s)) for s in good):
+              sys.exit("Protected partition scanner self-test failed")
+          print("PASS protected partition scanner self-test")
+          hits = []
+          for root in (Path("."), Path(sys.argv[1])):
+              if not root.is_dir():
+                  sys.exit(f"Missing scan root: {root}")
+              for path in root.rglob("*"):
+                  if path.is_symlink() or not path.is_file() or ".git" in path.parts:
+                      continue
+                  if path.suffix not in ("", ".sh", ".py", ".service", ".rules", ".yml", ".yaml",
+                                         ".mount", ".conf", ".c", ".h"):
+                      continue
+                  try:
+                      source = path.read_text()
+                  except UnicodeDecodeError:
+                      continue
+                  if "\0" not in source:
+                      hits.extend(f"{path}: {line}" for line in findings(source))
+          if hits:
+              sys.exit("Protected partition write commands found:\n" + "\n".join(hits))
+          print("PASS: zero matched write commands to protected partitions")
+          PY
+      - name: Install host tools and register ARM64 binfmt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-user-static qemu-system-arm binfmt-support zstd android-sdk-libsparse-utils
+          sudo update-binfmts --enable qemu-aarch64
+          grep -q '^enabled$' /proc/sys/fs/binfmt_misc/qemu-aarch64
+          grep -q '^flags:.*F' /proc/sys/fs/binfmt_misc/qemu-aarch64
+      - name: Fetch stock input images
+        run: |
+          python3 "$TB_BUILD/scripts/fetch-stock-xu.py" "$TB_BUILD/stock_xu"
+      - name: Build TB330XU vendor boot and modules
+        run: |
+          if [[ "$TB_DRM_MODE" == mdrm ]]; then
+            export TB_VENDOR_BOOT_SCRIPT=/work/scripts/build-vendor-boot-tb330xu-mdrm.sh
+          fi
+          export TB_OUT_VENDOR_BOOT=/work/dist_xu/vendor_boot_tb330xu_ubuntu.img
+          bash "$TB_BUILD/scripts/run-docker-build.sh"
+          vendor="$TB_BUILD/dist_xu/vendor_boot_tb330xu_ubuntu.img"
+          read -r digest _ < "$vendor.sha256"
+          printf '%s  %s\n' "$digest" "$vendor" | sha256sum -c -
+          test "$(stat -c %s "$vendor")" -eq 67108864
+          docker run --rm --platform linux/amd64 -v "$TB_BUILD:/work:ro" \
+            tb330xu-builder python3 -I /work/scripts/verify-vendor-boot-tb330xu.py \
+            "$TB_DRM_MODE" /work/dist_xu/vendor_boot_tb330xu_ubuntu.img /work/build_work /work/tb330fu-ubuntu
+      - name: Build rootfs, verify target modules and apply the TB330XU Pro layer
+        run: |
+          test -f scripts/apply-tb330xu-pro-layer.sh
+          docker run --rm --privileged --platform linux/amd64 \
+            -v "$TB_BUILD:/work" -v "$GITHUB_WORKSPACE:/project:ro" \
+            -e TB_ROOTFS_LAYER=/project/scripts/apply-tb330xu-pro-layer.sh \
+            -e TB_ROOTFS_SIZE=8G -e TB_DRM_MODE \
+            tb330xu-builder bash /work/scripts/build-rootfs-tb330xu.sh
+          # The rootfs builder checks boot-debug, stages modular dependencies
+          # and runs loadsim.py against the installed modem and audio lists.
+          cfg="$TB_BUILD/build_work/kernel/data/boot-debug/config"
+          record="$TB_BUILD/dist_xu/modules-verified.txt"
+          grep -Eq '^CONFIG_CRYPTO_ZSTD=[ym]$' "$cfg"
+          grep -Eq '^CONFIG_ZSTD_COMPRESS=[ym]$' "$cfg"
+          if grep -Fxq CONFIG_ZRAM=y "$cfg"; then
+            grep -Fxq TB_ZRAM_BUILTIN=1 "$record"
+          else
+            grep -Fxq CONFIG_ZRAM=m "$cfg"
+            grep -Fxq TB_ZRAM_BUILTIN=0 "$record"
+            tar -tf "$TB_BUILD/dist_xu/kernel-modules.tar" | grep -E '/kernel/zram\.ko$'
+          fi
+          test -s "$TB_BUILD/dist_xu/modules/tb330fu_ppmtemp.ko"
+          (cd "$TB_BUILD/dist_xu/modules" && sha256sum -c SHA256SUMS)
+          (cd "$TB_BUILD/dist_xu" && sha256sum -c rootfs_tb330xu.{ext4,simg}.sha256)
+      - name: Prune Docker layers and build cache
+        if: always()
+        run: |
+          docker image prune -af
+          docker builder prune -af
+          df -h "$RUNNER_TEMP"
+      - name: Mandatory QEMU Pre-Flight Gate
+        run: |
+          mkdir -p "$RUNNER_TEMP/qemu-logs"
+          echo "Layer 2 tests QEMU guest swap/zstd. Tablet kernel runtime and GPU require hardware."
+          sudo env TB_DRM_MODE="$TB_DRM_MODE" bash scripts/test-rootfs-qemu.sh "$TB_BUILD/dist_xu/rootfs_tb330xu.ext4" \
+            --work-dir "$RUNNER_TEMP/qemu-logs"
+      - name: Retain boot log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb330xu-qemu-serial
+          path: ${{ runner.temp }}/qemu-logs/*.serial.log
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Package gated images
+        run: |
+          set -euo pipefail
+          dist="$TB_BUILD/dist_xu"
+          dest="$RUNNER_TEMP/tb330xu-release"
+          mkdir -p "$dest"
+          (cd "$dist" && sha256sum -c rootfs_tb330xu.{ext4,simg}.sha256)
+          test "$(stat -c %s "$dist/rootfs_tb330xu.ext4")" -eq $((8 * 1024**3))
+          simg2img "$dist/rootfs_tb330xu.simg" "$RUNNER_TEMP/roundtrip.ext4"
+          cmp "$RUNNER_TEMP/roundtrip.ext4" "$dist/rootfs_tb330xu.ext4"
+          rm -- "$RUNNER_TEMP/roundtrip.ext4"
+          read -r digest _ < "$dist/vendor_boot_tb330xu_ubuntu.img.sha256"
+          printf '%s  %s\n' "$digest" "$dist/vendor_boot_tb330xu_ubuntu.img" | sha256sum -c -
+          test -s "$dist/rootfs_tb330xu.simg"
+          test "$(stat -c %s "$dist/vendor_boot_tb330xu_ubuntu.img")" -eq 67108864
+          cp "$dist/vendor_boot_tb330xu_ubuntu.img" "$dest/"
+          zstd -T0 -10 "$dist/rootfs_tb330xu.simg" -o "$dest/rootfs_tb330xu.simg.zst"
+          cd "$dest"
+          archive=rootfs_tb330xu.simg.zst
+          zstd -t "$archive"
+          # Use the same 1900 MiB boundary for split decision and part size.
+          if (( $(stat -c %s "$archive") > 1900 * 1024 * 1024 )); then
+            split -d -a 3 -b 1900M "$archive" "$archive.part-"
+            rm -- "$archive"
+          fi
+          cat "$archive"* | zstd -dc | cmp - "$dist/rootfs_tb330xu.simg"
+          {
+            printf 'Device: Lenovo Tab M11 LTE (TB330XU)\n'
+            printf 'System: Ubuntu 24.04 ARM64 (single OS)\n'
+            printf 'Project commit: %s\n' "$GITHUB_SHA"
+            printf 'TB330XU upstream: 22389c10eadf36db43d23a5d74061656f3b24229\n'
+            printf 'TB330FU upstream: 684d207fbe7fc3b8a3d7c704c949055f8787daf9\n'
+            printf 'DRM mode: %s\n' "$TB_DRM_MODE"
+            printf 'Gate: PASS (Layer 1 ARM64 chroot and Layer 2 QEMU generic-kernel guest swap/zstd, tablet runtime requires separate sign-off)\n'
+            printf 'Split assets: concatenate .part-* in ascending order before zstd decompression.\n'
+            printf '\nRelease assets (bytes):\n'
+            stat -c '%n %s' vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst*
+            printf '\nRaw ext4 Actions artifact:\n'
+            hash=$(sha256sum "$dist/rootfs_tb330xu.ext4")
+            printf '%s  rootfs_tb330xu.ext4\n' "${hash%% *}"
+          } > MANIFEST.txt
+          sha256sum MANIFEST.txt vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst* > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Retain raw ext4
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb330xu-rootfs-ext4
+          path: ${{ env.TB_BUILD }}/dist_xu/rootfs_tb330xu.ext4
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Upload release package
+        uses: actions/upload-artifact@v4
+        with:
+          name: tb330xu-release
+          path: ${{ runner.temp }}/tb330xu-release/
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: [build-and-test]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true && needs.build-and-test.result == 'success' }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tb330xu-release
+          path: release
+      - name: Verify and publish the gated package
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HW_VERIFIED: ${{ inputs.confirm_hw_verified }}
+        run: |
+          set -euo pipefail
+          sha256sum --strict -c SHA256SUMS.txt
+          test "$(stat -c %s vendor_boot_tb330xu_ubuntu.img)" -eq 67108864
+          for part in rootfs_tb330xu.simg.zst*; do
+            test -s "$part"
+            test "$(stat -c %s "$part")" -le $((1900 * 1024 * 1024))
+            grep -Fqx "$(sha256sum "$part")" SHA256SUMS.txt
+          done
+          cat rootfs_tb330xu.simg.zst* | zstd -t -
+          tag="tb330xu-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          prerelease=true
+          if [[ "$HW_VERIFIED" == true ]]; then prerelease=false; fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --prerelease="$prerelease" --title "TB330XU Ubuntu 24.04 ($GITHUB_RUN_NUMBER)" --notes-file MANIFEST.txt \
+            MANIFEST.txt SHA256SUMS.txt vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst*
+          gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false

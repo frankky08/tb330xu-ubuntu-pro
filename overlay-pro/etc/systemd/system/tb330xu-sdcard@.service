@@ -1,0 +1,15 @@
+# The only owner of /mnt/sdcard. udev starts it when a card with a known filesystem appears (99-tb330xu-sdcard.rules).
+# No [Install] section and no Before=: no boot target waits for a card, so a missing or broken card cannot delay boot.
+[Unit]
+Description=TB330XU MicroSD mount (%I)
+BindsTo=dev-%i.device
+After=dev-%i.device local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=15
+TimeoutStopSec=15
+ExecStart=/usr/local/sbin/tb330xu-sd-ssd mount /dev/%I
+# --service: release the card only if this activation mounted it, never a card inserted since.
+ExecStop=/usr/local/sbin/tb330xu-sd-ssd unmount --lazy --service

@@ -1,0 +1,12 @@
+# MicroSD slot = controller mmc@11240000 (the eMMC sits on another controller and never matches).
+# Matching the controller, not the name: mmcblk numbering is not guaranteed.
+ACTION!="add|change", GOTO="tb330xu_sd_end"
+SUBSYSTEM!="block", GOTO="tb330xu_sd_end"
+DEVPATH!="*/11240000.*", GOTO="tb330xu_sd_end"
+ENV{ID_FS_TYPE}!="ext4|exfat|vfat", GOTO="tb330xu_sd_end"
+# First partition, or a card formatted without a partition table.
+KERNEL!="mmcblk[0-9]|mmcblk[0-9]p1", GOTO="tb330xu_sd_end"
+# No second automount under /media by GNOME/udisks.
+ENV{UDISKS_AUTO}="0"
+TAG+="systemd", ENV{SYSTEMD_WANTS}+="tb330xu-sdcard@%k.service"
+LABEL="tb330xu_sd_end"

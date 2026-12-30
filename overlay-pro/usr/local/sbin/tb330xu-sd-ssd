@@ -1,0 +1,969 @@
+#!/usr/bin/env bash
+# MicroSD (controller mmc@11240000) used as extra internal storage.
+#
+# The card is untrusted removable media. On ext4 its root and the offload folder belong to root and only
+# data/ belongs to the desktop user. Every path is checked component by component without following
+# symlinks, and nothing privileged (setuid, setgid, capabilities, ACLs, xattrs) comes back from the card.
+# Not covered: somebody editing the card in another computer. Offloaded programs are not authenticated, so only
+# programs that run with the user's rights may live there. Waydroid may not: root runs its images and LXC hooks.
+set -euo pipefail
+
+MNT=/mnt/sdcard
+DATADIR=data                            # on ext4 cards: the user's own folder
+OFFDIR=.tb330xu-offload                 # on ext4 cards: root-owned parents of offloaded folders
+CONF=/etc/default/tb330xu               # TB_USER=<desktop account>, written when the image is built
+STATE=/etc/tb330xu/sd-offload.conf      # target|fs-uuid|source-dir|dir-on-card (relative)|inode-on-card
+WORK=/var/lib/tb330xu                   # backup/ and staging/ of a running offload or restore
+RUNSTATE=/run/tb330xu-sd.mount          # mount-id maj:min fs-uuid cid owner of the mount made by this tool
+LOCK=/run/tb330xu-sd.lock
+LOCK_WAIT=10                            # below TimeoutStartSec of tb330xu-sdcard@.service
+CTRL=11240000
+SYSBLOCK=/sys/class/block
+SYSDEV=/sys/dev/block
+DEVDIR=/dev
+PROC=/proc
+TARGETS=(flatpak steam fex projects)
+
+DUSER="" DUID="" DGID="" DHOME=""                             # set by resolve_user
+CARD_ID="" CARD_MM="" CARD_DEV="" CARD_CID="" CARD_UUID=""   # set by load_card
+RB_TARGET="" RB_SRC="" RB_PARTIAL=""                         # running offload/restore
+
+die() { echo "tb330xu-sd-ssd: $*" >&2; exit 1; }
+note() { echo "tb330xu-sd-ssd: $*"; }
+warn() { echo "tb330xu-sd-ssd: WARNING: $*" >&2; }
+need_root() { [[ $EUID -eq 0 ]] || die "run with sudo"; }
+
+usage() {
+    cat <<USAGE
+Usage: tb330xu-sd-ssd <command>
+  status                          show card, mount and offloaded folders
+  mount [DEVICE]                  mount the card on $MNT
+  unmount [--lazy]                release offloaded folders and the card
+  format-ext4 --yes-destroy-data  ERASE the card and create one ext4 partition
+  offload <target>                move data to the card (ext4 only)
+  restore <target>                move it back to internal storage
+  recover                         finish or undo an offload/restore that was cut off (power loss)
+Targets: ${TARGETS[*]}
+On an ext4 card your own files go in $MNT/$DATADIR.
+USAGE
+}
+
+# The desktop account is TB_USER in $CONF. There is no default and no guess: files on the card and copies back to
+# internal storage would end up with the wrong owner.
+resolve_user() {
+    local name entry
+    [[ -r $CONF ]] || die "cannot read $CONF, which names the desktop account (TB_USER=<name>)"
+    name=$(awk -F= '$1 == "TB_USER" { n++; v = substr($0, 9) } END { if (n != 1 || v == "") exit 1; print v }' "$CONF") \
+        || die "$CONF needs exactly one valid line TB_USER=<name of the desktop account>"
+    [[ $name =~ ^[a-z_][a-z0-9_-]*$ ]] || die "$CONF needs exactly one valid line TB_USER=<name of the desktop account>"
+    entry=$(getent passwd "$name") || die "unknown account $name (TB_USER in $CONF)"
+    IFS=: read -r DUSER _ DUID DGID _ DHOME _ <<< "$entry"
+    [[ $DUID =~ ^[1-9][0-9]{3,}$ && $DGID =~ ^[1-9][0-9]*$ && $DHOME == /*/* ]] \
+        || die "$DUSER (TB_USER in $CONF) is not a normal user: uid $DUID, gid $DGID, home $DHOME"
+}
+
+# ---------------------------------------------------------------- devices
+
+on_card_controller() { # kernel name, e.g. mmcblk1p1
+    [[ -e $SYSBLOCK/$1 ]] && [[ $(readlink -f "$SYSBLOCK/$1") == */$CTRL.* ]]
+}
+
+card_disk() { # prints the device node of the card
+    local s n
+    for s in "$SYSBLOCK"/mmcblk*; do
+        n=${s##*/}
+        [[ $n =~ ^mmcblk[0-9]+$ ]] || continue
+        if on_card_controller "$n"; then echo "$DEVDIR/$n"; return 0; fi
+    done
+    return 1
+}
+
+card_fs_dev() { # partition 1, else the whole disk
+    local d
+    d=$(card_disk) || return 1
+    if on_card_controller "${d##*/}p1"; then echo "${d}p1"; else echo "$d"; fi
+}
+
+disk_of() { if [[ $1 =~ ^(mmcblk[0-9]+)p[0-9]+$ ]]; then echo "${BASH_REMATCH[1]}"; else echo "$1"; fi; }
+
+is_block() { [[ -b $1 && ! -L $1 ]]; }
+
+node_mm() { # device node -> maj:min
+    local hex
+    hex=$(stat -c '%t %T' -- "$1") || return 1
+    printf '%d:%d\n' "0x${hex% *}" "0x${hex#* }"
+}
+
+# maj:min of a kernel name; fails unless the node in /dev is exactly that device.
+dev_mm() {
+    local mm
+    mm=$(cat -- "$SYSBLOCK/$1/dev") || return 1
+    is_block "$DEVDIR/$1" || return 1
+    [[ $(node_mm "$DEVDIR/$1") == "$mm" ]] || return 1
+    echo "$mm"
+}
+
+dev_name() { # maj:min -> kernel name; fails when the device is gone
+    local p
+    p=$(readlink -e -- "$SYSDEV/$1") || return 1
+    echo "${p##*/}"
+}
+
+# Was the device with this maj:min removed? A failed lookup alone does not prove that: both sysfs views must be
+# readable and neither may list the number.
+dev_gone() { # maj:min
+    local f mm seen=0
+    [[ ! -e $SYSDEV/$1 && ! -L $SYSDEV/$1 ]] || return 1
+    compgen -G "$SYSDEV/*:*" > /dev/null || return 1
+    for f in "$SYSBLOCK"/*/dev; do
+        if ! read -r mm 2>/dev/null < "$f"; then
+            [[ ! -e $f ]] || return 1
+            continue
+        fi
+        [[ $mm != "$1" ]] || return 1
+        seen=1
+    done
+    ((seen == 1))
+}
+
+card_cid() { # kernel name of the disk or a partition -> CID register of the card
+    local cid
+    cid=$(cat -- "$SYSBLOCK/$(disk_of "$1")/device/cid" 2>/dev/null) || return 1
+    [[ $cid =~ ^[0-9a-fA-F]{32}$ ]] || return 1
+    echo "$cid"
+}
+
+# One line that identifies the inserted card. diskseq changes with every insertion (kernel 5.15+).
+card_ident() { # kernel name of the disk
+    local sys=$SYSBLOCK/$1 cid mm size seq=none
+    on_card_controller "$1" || return 1
+    cid=$(card_cid "$1") || return 1
+    mm=$(dev_mm "$1") || return 1
+    size=$(cat -- "$sys/size") || return 1
+    [[ $size =~ ^[1-9][0-9]*$ ]] || return 1
+    if [[ -e $sys/diskseq ]]; then seq=$(cat -- "$sys/diskseq") || return 1; fi
+    echo "cid=$cid diskseq=$seq node=$DEVDIR/$1 dev=$mm sectors=$size"
+}
+
+# Prints TYPE or UUID of a device; empty = readable and has none. Fails when that cannot be determined.
+probe() { # TYPE|UUID device
+    local out rc=0
+    dd if="$2" of=/dev/null bs=4096 count=1 status=none 2>/dev/null || return 1
+    out=$(blkid -p -s "$1" -o value -- "$2") || rc=$?
+    ((rc == 0 || rc == 2)) || return 1
+    [[ $out != *$'\n'* ]] || return 1
+    printf '%s\n' "$out"
+}
+
+# ---------------------------------------------------------------- mounts
+
+mounts() { # every mount: ID MAJ:MIN FSROOT TARGET. "/" is always listed, so an empty table is a failure
+    local out
+    out=$(findmnt -rn -o ID,MAJ:MIN,FSROOT,TARGET) || return 1
+    [[ -n $out ]] || return 1
+    printf '%s\n' "$out"
+}
+
+mount_at() { # path -> its line(s), empty when nothing is mounted there; fails when the table is unreadable
+    local all
+    all=$(mounts) || return 1
+    awk -v p="$1" '$4 == p' <<< "$all"
+}
+
+one_line() { [[ -n $1 && $1 != *$'\n'* ]]; }
+
+release() { # line from mount_at, umount options...: unmounts only if that same mount is still there
+    local want=$1 now
+    shift
+    now=$(mount_at "${want##* }") || return 1
+    [[ $now == "$want" ]] || return 1
+    umount "$@" -- "${want##* }"
+}
+
+# Fails when the device of any mount cannot be determined: a mount that is skipped here counts as "not mounted" for
+# the format command.
+disk_mounts() { # kernel name of the disk [, mounts snapshot] -> lines of all mounts that live on it
+    local all id mm root target n
+    if (($# >= 2)); then all=$2; else all=$(mounts) || return 1; fi
+    while read -r id mm root target; do
+        [[ $mm != 0:* ]] || continue        # proc, tmpfs, overlay and the like have no block device
+        if ! n=$(dev_name "$mm" 2>/dev/null); then
+            dev_gone "$mm" || return 1
+            continue
+        fi
+        if [[ $(disk_of "$n") == "$1" ]]; then echo "$id $mm $root $target"; fi
+    done <<< "$all"
+}
+
+not_system_disk() { # kernel name [, mounts snapshot]; fails also when the root device cannot be determined
+    local disk all lines id mm rest p
+    disk=$(readlink -e -- "$SYSBLOCK/$1") || return 1
+    if (($# >= 2)); then all=$2; else all=$(mounts) || return 1; fi
+    lines=$(awk '$4 == "/"' <<< "$all")
+    [[ -n $lines ]] || return 1
+    while read -r id mm rest; do
+        p=$(readlink -e -- "$SYSDEV/$mm") || return 1
+        [[ $p != "$disk" && $p != "$disk"/* ]] || return 1
+        if compgen -G "$p/slaves/*" > /dev/null; then return 1; fi
+    done <<< "$lines"
+}
+
+# Which activation of tb330xu-sdcard@.service runs this process? systemd gives ExecStart and ExecStop of one
+# activation the same id. "-" when started any other way, also when a shell merely inherited the variables.
+service_id() {
+    if [[ ${SYSTEMD_EXEC_PID:-} == "$$" && ${INVOCATION_ID:-} =~ ^[0-9a-f]{32}$ ]]; then echo "$INVOCATION_ID"; else echo -; fi
+}
+
+write_runstate() { # mount-id maj:min fs-uuid cid owner
+    echo "$*" > "$RUNSTATE.new" && mv -fT -- "$RUNSTATE.new" "$RUNSTATE"
+}
+
+# What became of a recorded card? Prints
+#   same     it is still there: CID and UUID match
+#   other    its device number now belongs to something else
+#   gone     it was removed, so whatever is still mounted from that number is dead
+#   unknown  cannot be determined; nothing may be unmounted on that basis
+card_state() { # maj:min fs-uuid cid
+    local name cid uuid
+    if dev_gone "$1"; then echo gone; return 0; fi
+    if ! name=$(dev_name "$1" 2>/dev/null); then echo unknown; return 0; fi
+    if ! on_card_controller "$name"; then echo other; return 0; fi
+    if ! cid=$(card_cid "$name") || ! uuid=$(probe UUID "$DEVDIR/$name"); then echo unknown; return 0; fi
+    if [[ $cid == "$3" && ${uuid:--} == "$2" ]]; then echo same; else echo other; fi
+}
+
+# Is this mount of $MNT the one this tool made? Mount id, device, UUID and CID must match the record written then.
+# A removed card can only be recognised by mount id and device number.
+our_mount() { # line from mount_at
+    local id mm root target rid="" rmm="" ruuid="" rcid=""
+    one_line "$1" || return 1
+    read -r id mm root target <<< "$1"
+    [[ $root == / ]] || return 1
+    [[ -f $RUNSTATE ]] && read -r rid rmm ruuid rcid _ < "$RUNSTATE" || return 1
+    [[ -n $rid && $id == "$rid" && $mm == "$rmm" ]] || return 1
+    case $(card_state "$mm" "$ruuid" "$rcid") in
+        same | gone) return 0 ;;
+        unknown) warn "the card in $MNT cannot be verified (unreadable?); it is released once it is pulled out" ;;
+    esac
+    return 1
+}
+
+load_card() { # identify the mounted card for offload/restore
+    local line root target name
+    line=$(mount_at "$MNT") || die "cannot read the mount table"
+    [[ -n $line ]] || die "card is not mounted"
+    our_mount "$line" || die "$MNT is not the MicroSD card"
+    read -r CARD_ID CARD_MM root target <<< "$line"
+    name=$(dev_name "$CARD_MM") || die "the card was removed"
+    CARD_DEV=$DEVDIR/$name
+    CARD_CID=$(card_cid "$name") || die "cannot read the CID of the card"
+    CARD_UUID=$(probe UUID "$CARD_DEV") || die "cannot read $CARD_DEV"
+    [[ -n $CARD_UUID ]] || die "$CARD_DEV has no UUID"
+}
+
+same_card() { # still the very same mount of the same card?
+    local line name
+    [[ -n $CARD_ID ]] || return 1
+    line=$(mount_at "$MNT") || return 1
+    [[ $line == "$CARD_ID $CARD_MM / $MNT" ]] || return 1
+    name=$(dev_name "$CARD_MM") || return 1
+    [[ $DEVDIR/$name == "$CARD_DEV" ]] && on_card_controller "$name" && [[ $(card_cid "$name") == "$CARD_CID" ]]
+}
+
+# ---------------------------------------------------------------- records
+
+# Prints the records. Fails unless every byte of the file is accounted for: write_state always ends the file with a
+# newline and never leaves it empty, so an empty file, a cut-off last line or NUL bytes mean that records were lost.
+records() {
+    local LC_ALL=C line t u src rel ino size seen=0 out=""
+    [[ -e $STATE || -L $STATE ]] || return 0
+    [[ -f $STATE && ! -L $STATE && -r $STATE ]] || return 1
+    size=$(stat -c %s -- "$STATE") || return 1
+    # A last line without newline is not counted, so together with skipped NUL bytes it cannot add up to the size.
+    while IFS= read -r line; do
+        seen=$((seen + ${#line} + 1))
+        [[ $line != '#'* ]] || continue
+        IFS='|' read -r t u src rel ino <<< "$line"
+        [[ $t =~ ^[a-z]+$ && $u =~ ^[0-9A-Fa-f-]+$ && $src == /*/* && $src != *..* && $ino =~ ^[0-9]+$ ]] || return 1
+        [[ $rel == "$OFFDIR/$t/${src//\//_}" && $line == "$t|$u|$src|$rel|$ino" ]] || return 1
+        out+=$line$'\n'
+    done < "$STATE" || return 1
+    ((size > 0 && seen == size)) || return 1
+    printf '%s' "$out"
+}
+
+record_of() { # source -> its record, empty when not offloaded
+    local all
+    all=$(records) || return 1
+    awk -F'|' -v s="$1" '$3 == s' <<< "$all"
+}
+
+write_state() { # new records -> durable, atomic replacement
+    local dir=${STATE%/*} tmp
+    mkdir -p -- "$dir" || return 1
+    tmp=$(mktemp "$dir/.sd-offload.XXXXXX") || return 1
+    if printf '# target|fs-uuid|source-dir|dir-on-card|inode-on-card\n%s' "$1" > "$tmp" && chmod 0644 "$tmp" && sync -- "$tmp" && mv -fT -- "$tmp" "$STATE"; then
+        sync -- "$dir"
+    else
+        rm -f -- "$tmp"
+        return 1
+    fi
+}
+
+add_record() { # record
+    local all
+    all=$(records) || return 1
+    write_state "${all:+$all$'\n'}$1"$'\n'
+}
+
+forget_record() { # source
+    local all
+    all=$(records) || return 1
+    all=$(awk -F'|' -v s="$1" '$3 != s' <<< "$all") || return 1
+    write_state "${all:+$all$'\n'}"
+}
+
+# ---------------------------------------------------------------- safe paths
+
+target_dirs() { # directories moved by each target
+    case $1 in
+        flatpak)  echo /var/lib/flatpak ;;
+        steam)    echo "$DHOME/.local/share/Steam" ;;
+        fex)      echo "$DHOME/.fex-emu" ;;
+        projects) echo "$DHOME/Projects" ;;
+        waydroid) die "waydroid must stay on internal storage: root runs its files, and a card can be changed elsewhere" ;;
+        *) die "unknown target '$1' (${TARGETS[*]})" ;;
+    esac
+}
+
+# Every directory that this or an earlier version could offload. Waydroid may not be offloaded any more, but its data
+# may still be on a card.
+guard_dirs() {
+    local t
+    for t in "${TARGETS[@]}"; do target_dirs "$t"; done
+    echo /var/lib/waydroid
+    echo "$DHOME/.local/share/waydroid"
+}
+
+# system: belongs to root, but its programs run as the user. user: the user's own. privileged: root runs what is
+# inside, so it is never attached or copied back from a card.
+kind_of() {
+    case $1 in
+        /var/lib/flatpak) echo system ;;
+        /var/lib/* | */waydroid) echo privileged ;;
+        *) echo user ;;
+    esac
+}
+
+as_user() { setpriv --reuid="$DUID" --regid="$DGID" --init-groups --inh-caps=-all --no-new-privs -- "$@"; }
+
+root_only() { # a real directory that only root can change
+    local s
+    [[ -d $1 && ! -L $1 ]] || return 1
+    s=$(stat -c '%u %a' -- "$1") || return 1
+    [[ ${s% *} == 0 ]] && (((8#${s#* } & 8#022) == 0))
+}
+
+# Enter the parent of a path without following symlinks. The working directory then is a handle on that very
+# directory: later "./name" operations cannot be redirected by renaming or relinking a parent.
+anchor() {
+    local parent=${1%/*} cur="" part
+    local -a parts
+    IFS=/ read -r -a parts <<< "${parent#/}"
+    for part in "${parts[@]}"; do
+        cur+=/$part
+        [[ -d $cur && ! -L $cur ]] || { warn "$cur is not a real directory"; return 1; }
+    done
+    cd -P -- "$parent" || return 1
+    [[ $(readlink /proc/self/cwd) == "$parent" ]] || { warn "$parent changed while it was checked"; return 1; }
+}
+
+card_dir() { # is $MNT/<rel> a real directory below root-only directories of the mounted card?
+    local cur=$MNT part
+    local -a parts
+    IFS=/ read -r -a parts <<< "$1"
+    for part in "${parts[@]}"; do
+        root_only "$cur" || return 1
+        cur+=/$part
+        [[ $part != .. && -d $cur && ! -L $cur ]] || return 1
+        [[ $(stat -c %d -- "$cur") == "$(stat -c %d -- "$MNT")" ]] || return 1
+    done
+}
+
+make_card_parents() { # relative path; creates everything but the last component
+    local cur=$MNT part
+    local -a parts
+    IFS=/ read -r -a parts <<< "${1%/*}"
+    for part in "${parts[@]}"; do
+        root_only "$cur" || return 1
+        cur+=/$part
+        [[ -e $cur || -L $cur ]] || mkdir -m 0755 -- "$cur" || return 1
+    done
+    root_only "$cur"
+}
+
+work_path() { echo "$WORK/$1/${2//\//_}"; } # backup|staging source
+prepare_work() {
+    local d
+    for d in "$WORK" "$WORK/backup" "$WORK/staging"; do
+        [[ -e $d || -L $d ]] || mkdir -m 0711 -- "$d" || return 1
+        root_only "$d" || return 1
+    done
+}
+
+# An offloaded folder leaves an empty, root-owned, immutable directory: without the card nothing can silently
+# write a second copy there, and nobody can replace the mount point.
+is_stub() { # name in the working directory
+    local flags
+    root_only "./$1" || return 1
+    flags=$(lsattr -d "./$1") || return 1
+    [[ ${flags%% *} == *i* && -z $(ls -A -- "./$1") ]]
+}
+make_stub() { mkdir -m 0755 -- "./$1" && chattr +i "./$1" && is_stub "$1"; }
+drop_stub() {
+    [[ -e ./$1 || -L ./$1 ]] || return 0
+    [[ -d ./$1 && ! -L ./$1 ]] || return 1
+    if is_stub "$1"; then chattr -i "./$1" || return 1; fi
+    rmdir -- "./$1"
+}
+
+attach() { # source rel inode: bind the card folder over the stub
+    local src=$1 rel=$2 ino=$3 name=${1##*/} line id mm root rest
+    [[ $(kind_of "$src") != privileged ]] || { warn "$src is run by root and cannot be trusted from a card"; return 1; }
+    card_dir "$rel" || { warn "$MNT/$rel is missing or not protected by root"; return 1; }
+    [[ $(stat -c %i -- "$MNT/$rel") == "$ino" ]] || { warn "$MNT/$rel is not the folder that was offloaded"; return 1; }
+    anchor "$src" || return 1
+    is_stub "$name" || { warn "$src is not the empty stub left by offload"; return 1; }
+    same_card || { warn "the card changed"; return 1; }
+    mount -c --bind -- "$MNT/$rel" "/proc/self/cwd/$name" || return 1
+    if line=$(mount_at "$src") && one_line "$line"; then
+        read -r id mm root rest <<< "$line"
+        [[ $mm != "$CARD_MM" || $root != "/$rel" ]] || return 0
+    fi
+    warn "$src did not end up on the card"
+    umount -- "/proc/self/cwd/$name" || true
+    return 1
+}
+
+apply_binds() {
+    local all t u src rel ino line
+    all=$(records) || die "$STATE is unreadable or malformed; offloaded folders stay detached"
+    while IFS='|' read -r t u src rel ino; do
+        [[ -n $t && $u == "$CARD_UUID" ]] || continue
+        line=$(mount_at "$src") || die "cannot read the mount table"
+        [[ -z $line ]] || continue
+        if attach "$src" "$rel" "$ino"; then note "$t attached: $src"; else warn "$t not attached: $src"; fi
+    done <<< "$all"
+    cd /
+}
+
+# ---------------------------------------------------------------- mount / unmount / status
+
+# Without a card the mount point is an empty directory of root, so no user program can fill the eMMC through it.
+prepare_mountpoint() {
+    [[ ! -L $MNT ]] || die "$MNT is a symlink"
+    mkdir -p -- "$MNT"
+    chown root:root "$MNT"
+    chmod 0755 "$MNT"
+    [[ -z $(ls -A -- "$MNT") ]] || warn "files on internal storage are hidden below $MNT while the card is mounted"
+}
+
+secure_card() { # ext4: root keeps the top of the card, the user gets data/
+    local d=$MNT/$DATADIR
+    chown root:root "$MNT" && chmod 0755 "$MNT" || return 1
+    [[ -e $d || -L $d ]] || mkdir -m 0755 -- "$d" || return 1
+    [[ -d $d && ! -L $d ]] || { warn "$d is not a directory; rename it to get a folder of your own"; return 0; }
+    chown -h "$DUID:$DGID" "$d"
+}
+
+cmd_mount() {
+    need_root
+    local dev=${1:-} name type uuid cid mm opts line id cur root rest
+    if [[ -z $dev ]]; then dev=$(card_fs_dev) || die "no card in the MicroSD slot"; fi
+    name=${dev##*/}
+    on_card_controller "$name" || die "$dev is not on the MicroSD controller"
+    [[ $dev == "$DEVDIR/$name" ]] || die "$dev is not a kernel device name"
+    mm=$(dev_mm "$name") || die "$dev is not the block device of $name"
+    cid=$(card_cid "$name") || die "cannot read the CID of the card"
+    type=$(probe TYPE "$dev") || die "cannot read $dev"
+    uuid=$(probe UUID "$dev") || die "cannot read $dev"
+    case $type in
+        ext4) opts=rw,noatime,nodiratime,exec,nosuid,nodev ;;
+        exfat | vfat) opts=rw,noatime,nodiratime,exec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022 ;;
+        *) die "$dev: unsupported or missing filesystem '${type:-none}' (ext4, exfat, vfat)" ;;
+    esac
+    line=$(mount_at "$MNT") || die "cannot read the mount table"
+    if one_line "$line"; then
+        read -r id cur root rest <<< "$line"
+        if dev_gone "$cur"; then
+            note "releasing a card that was pulled out"
+            cmd_unmount --lazy
+            line=""
+        fi
+    fi
+    if [[ -z $line ]]; then
+        prepare_mountpoint
+        mount -t "$type" -o "$opts" -- "$dev" "$MNT"
+        line=$(mount_at "$MNT") || die "cannot read the mount table"
+        read -r id cur root rest <<< "$line"
+        one_line "$line" && [[ $cur == "$mm" && $root == / ]] || die "$MNT does not show $dev after mounting"
+        write_runstate "$id" "$mm" "${uuid:--}" "$cid" "$(service_id)" || { umount -- "$MNT"; die "cannot write $RUNSTATE"; }
+        note "mounted $dev ($type) on $MNT"
+    else
+        one_line "$line" && [[ $cur == "$mm" && $root == / ]] || die "$MNT already holds another filesystem"
+        our_mount "$line" || die "$MNT was not mounted by this tool; unmount it first"
+        # The unit takes over a mount made on the command line, so that pulling the card releases it.
+        if [[ $(service_id) != - ]]; then
+            write_runstate "$id" "$mm" "${uuid:--}" "$cid" "$(service_id)" || die "cannot write $RUNSTATE"
+        fi
+    fi
+    if [[ $type == ext4 ]]; then
+        if ! secure_card; then
+            if umount -- "$MNT"; then rm -f -- "$RUNSTATE"; fi
+            die "cannot take ownership of the top of the card (read-only or damaged?); not mounted"
+        fi
+        load_card
+        apply_binds
+    fi
+}
+
+cmd_unmount() {
+    need_root
+    local all recs line mm root rest t u src rel ino id target arg owner uuid cid state binds="" service=""
+    local lazy=()
+    for arg in "$@"; do
+        case $arg in
+            --lazy) lazy=(-l) ;;
+            --service) service=$(service_id) ;;
+            *) die "unknown option $arg" ;;
+        esac
+    done
+    # A late stop of the unit must not release a card that somebody else mounted since. If the recorded device was
+    # removed the mount is dead and may go, whoever made it.
+    if [[ -n $service ]]; then
+        [[ $service != - ]] || die "--service is only for tb330xu-sdcard@.service"
+        [[ -f $RUNSTATE ]] || return 0
+        read -r id mm uuid cid owner < "$RUNSTATE" || die "$RUNSTATE is damaged"
+        if [[ $owner != "$service" ]]; then
+            state=$(card_state "$mm" "$uuid" "$cid")
+            case $state in
+                gone) ;;
+                unknown) die "$MNT was mounted by someone else and its card cannot be verified; not touching it" ;;
+                *)
+                    note "$MNT was not mounted by this activation of the unit; leaving it mounted"
+                    return 0
+                    ;;
+            esac
+        fi
+    fi
+    all=$(mounts) || die "cannot read the mount table"
+    recs=$(records) || die "$STATE is unreadable or malformed"
+    line=$(mount_at "$MNT") || die "cannot read the mount table"
+    if [[ -n $line ]]; then
+        our_mount "$line" || die "$MNT is not the card mounted by this tool; not touching it"
+        read -r id mm rest <<< "$line"
+    elif [[ -f $RUNSTATE ]]; then
+        read -r id mm uuid cid owner < "$RUNSTATE" || die "$RUNSTATE is damaged"
+    else
+        return 0
+    fi
+    # Offloaded folders are found by device and folder, not by path: a renamed parent moves the mount with it.
+    while IFS='|' read -r t u src rel ino; do
+        [[ -n $t ]] || continue
+        binds+=$(awk -v m="$mm" -v r="/$rel" '$2 == m && $3 == r' <<< "$all")$'\n'
+    done <<< "$recs"
+    # Without the mount of $MNT only the record says which card that was, and the number may have a new owner.
+    if [[ -z $line && $binds == *[0-9]* ]]; then
+        state=$(card_state "$mm" "$uuid" "$cid")
+        [[ $state == same || $state == gone ]] || die "folders are attached from device $mm, but it is not verified as the card mounted by this tool ($state); not touching them"
+    fi
+    while read -r id mm root target; do
+        [[ -n $id ]] || continue
+        release "$id $mm $root $target" "${lazy[@]}" || die "$target is busy: close the programs using it"
+    done <<< "$binds"
+    if [[ -n $line ]]; then
+        release "$line" "${lazy[@]}" || die "$MNT is busy: close the programs using it"
+        note "card released"
+    fi
+    rm -f -- "$RUNSTATE"
+}
+
+cmd_status() {
+    local dev type uuid line recs t u src rel ino state d b
+    if dev=$(card_fs_dev); then
+        type=$(probe TYPE "$dev") || type="unknown (needs sudo)"
+        uuid=$(probe UUID "$dev") || uuid="unknown (needs sudo)"
+        note "card: $dev filesystem=${type:-none} uuid=${uuid:-none}"
+    else
+        note "card: not inserted"
+    fi
+    if ! line=$(mount_at "$MNT"); then
+        warn "$MNT: mount state unknown (findmnt failed)"
+    elif [[ -n $line ]]; then
+        df -h "$MNT"
+    else
+        note "$MNT: not mounted"
+    fi
+    recs=$(records) || die "$STATE is unreadable or malformed"
+    while IFS='|' read -r t u src rel ino; do
+        [[ -n $t ]] || continue
+        if ! line=$(mount_at "$src"); then state=unknown; elif [[ -n $line ]]; then state=attached; else state=DETACHED; fi
+        note "offload $t: $src [$state] (card uuid $u)"
+    done <<< "$recs"
+    for t in "${TARGETS[@]}"; do
+        while IFS= read -r d; do
+            for b in backup staging; do
+                if [[ -e $(work_path "$b" "$d") ]]; then warn "$d: interrupted; run 'sudo tb330xu-sd-ssd recover'"; fi
+            done
+        done < <(target_dirs "$t")
+    done
+}
+
+# ---------------------------------------------------------------- format
+
+format_guard() { # kernel name, identity [, must_be_unmounted]: every condition that must hold before the card may be erased
+    local name=$1 s n d uuid recs t u src rest now swaps all used flags dirs
+    now=$(card_ident "$name") || die "cannot identify the card; refusing to format"
+    [[ $now == "$2" ]] || die "the card changed; refusing to format
+  confirmed: $2
+  now:       $now"
+    all=$(mounts) || die "cannot read the mount table; refusing to format"
+    not_system_disk "$name" "$all" || die "$name holds the running system, or that cannot be ruled out; refusing to format"
+    used=$(disk_mounts "$name" "$all") || die "cannot determine what is mounted from $name; refusing to format"
+    if ((${3:-0})); then
+        [[ -z $used ]] || die "$name is mounted again; stopped before the next write"
+    fi
+    recs=$(records) || die "$STATE is unreadable, incomplete or malformed; refusing to format"
+    swaps=$(cat -- "$PROC/swaps") || die "cannot read $PROC/swaps; refusing to format"
+    for s in "$SYSBLOCK/$name" "$SYSBLOCK/$name"p*; do
+        [[ -e $s ]] || continue
+        n=${s##*/}
+        if compgen -G "$s/holders/*" > /dev/null; then die "$n is in use by another device; refusing to format"; fi
+        if grep -Eq "^$DEVDIR/${n}[[:space:]]" <<< "$swaps"; then die "$n is used as swap; refusing to format"; fi
+        uuid=$(probe UUID "$DEVDIR/$n") || die "cannot read $DEVDIR/$n; refusing to format"
+        [[ -n $uuid ]] || continue
+        while IFS='|' read -r t u src rest; do
+            [[ $u != "$uuid" ]] || die "this card holds offloaded '$t': run 'restore $t' first"
+        done <<< "$recs"
+    done
+    # Whole lines or the whole file may be missing too. The offload itself leaves traces: the attached folder, and
+    # below it the immutable stub.
+    all=$(mounts) || die "cannot read the mount table; refusing to format"
+    not_system_disk "$name" "$all" || die "$name holds the running system, or that cannot be ruled out; refusing to format"
+    used=$(disk_mounts "$name" "$all") || die "cannot determine what is mounted from $name; refusing to format"
+    if ((${3:-0})); then
+        [[ -z $used ]] || die "$name is mounted again; stopped before the next write"
+    fi
+    used=$(awk -v d="/$OFFDIR/" 'index($3, d) == 1 {print $4}' <<< "$used")
+    [[ -z $used ]] || die "$used is attached from this card but has no record in $STATE; refusing to format"
+    dirs=$(guard_dirs)
+    while IFS= read -r d; do
+        [[ -d $d && $'\n'$recs != *"|$d|"* ]] || continue
+        flags=$(lsattr -d "$d") || die "cannot check $d; refusing to format"
+        [[ ${flags%% *} != *i* ]] || die "$d was offloaded but has no record in $STATE; refusing to format"
+    done <<< "$dirs"
+}
+
+still_free() { # kernel name, identity: right before each write
+    local now left
+    now=$(card_ident "$1") && [[ $now == "$2" ]] || die "the card changed; stopped before the next write"
+    left=$(disk_mounts "$1") || die "cannot determine what is mounted from $1; stopped before the next write"
+    [[ -z $left ]] || die "$1 is mounted again; stopped before the next write"
+    format_guard "$1" "$2" 1
+    now=$(card_ident "$1") && [[ $now == "$2" ]] || die "the card changed; stopped before the next write"
+    left=$(disk_mounts "$1") || die "cannot determine what is mounted from $1; stopped before the next write"
+    [[ -z $left ]] || die "$1 is mounted again; stopped before the next write"
+}
+
+cmd_format() {
+    need_root
+    [[ ${1:-} == --yes-destroy-data && $# -eq 1 ]] || die "format-ext4 erases the whole card; it requires exactly --yes-destroy-data"
+    [[ -t 0 ]] || die "format-ext4 needs an interactive terminal"
+    local disk name ident answer lines line part i
+    disk=$(card_disk) || die "no card in the MicroSD slot"
+    name=${disk##*/}
+    ident=$(card_ident "$name") || die "cannot identify the card in $disk (CID, size or device node)"
+    # While this descriptor is open the kernel cannot give the same device number to another card.
+    exec 8< "$disk"
+    format_guard "$name" "$ident"
+    lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINTS "$disk"
+    echo "Card: $ident"
+    echo "EVERYTHING on $disk will be permanently destroyed."
+    read -r -p "Type ERASE $name to continue: " answer
+    [[ $answer == "ERASE $name" ]] || die "confirmation did not match; nothing changed"
+    # Stop the hotplug units first: a late ExecStop must not release the freshly formatted card.
+    flock -u 9
+    if [[ -d /run/systemd/system ]]; then systemctl stop 'tb330xu-sdcard@*.service'; fi
+    flock -w "$LOCK_WAIT" 9 || die "another tb330xu-sd-ssd is running"
+    # The prompt and the unlocked moment may have taken long: check everything again.
+    format_guard "$name" "$ident"
+    cmd_unmount
+    lines=$(disk_mounts "$name") || die "cannot determine what is mounted from $name; nothing changed"
+    while IFS= read -r line; do
+        [[ -z $line ]] || release "$line" || die "${line##* } is busy; nothing changed"
+    done <<< "$lines"
+    still_free "$name" "$ident"
+    wipefs -a "$disk"
+    still_free "$name" "$ident"
+    printf 'label: gpt\ntype=linux\n' | sfdisk --wipe always --wipe-partitions always "$disk"
+    udevadm settle --timeout=10
+    part=${disk}p1
+    for ((i = 0; i < 50; i++)); do is_block "$part" && break; sleep 0.2; done
+    dev_mm "${part##*/}" > /dev/null || die "$part did not appear; reinsert the card"
+    on_card_controller "${part##*/}" || die "$part is not on the MicroSD controller"
+    still_free "$name" "$ident"
+    mkfs.ext4 -F -L TB330XU_SD -m 0 "$part"
+    exec 8<&-
+    udevadm settle --timeout=10
+    cmd_mount "$part"
+    note "ready: your files go in $MNT/$DATADIR"
+}
+
+# ---------------------------------------------------------------- offload / restore
+
+ensure_idle() { # refuse to move a directory that is in use
+    local dir=$1 all links user
+    all=$(mounts) || die "cannot read the mount table"
+    if awk -v d="$dir/" 'index($4, d) == 1 {f = 1} END {exit !f}' <<< "$all"; then die "something is mounted below $dir; stop it first"; fi
+    # Processes end while they are listed, so find may fail; this shell itself is always in the list.
+    links=$(command find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/root "$PROC"/[0-9]*/exe "$PROC"/[0-9]*/fd \
+        -maxdepth 1 -type l -printf '%p\t%l\n' 2>/dev/null) || true
+    [[ -n $links ]] || die "cannot list running processes"
+    user=$(awk -F'\t' -v d="$dir" '$2 == d || index($2, d "/") == 1 {print $1; exit}' <<< "$links")
+    [[ -z $user ]] || die "$dir is in use (${user#"$PROC"/}); close the program first"
+}
+
+need_free() { # source, destination directory
+    local used avail
+    used=$(du -sxB1 -- "$1" | cut -f1) || die "cannot measure $1"
+    avail=$(df -B1 --output=avail -- "$2" | tail -n 1) || die "cannot measure $2"
+    ((avail > used + 268435456)) || die "not enough space on $2: need $((used / 1048576)) MiB + 256 MiB"
+}
+
+transfer() { # user|system offload|restore src dst [rsync options...]
+    local kind=$1 dir=$2 src=$3 dst=$4
+    local opt=() run=()
+    shift 4
+    if [[ $dir == offload ]]; then
+        opt=(-aHAXS --numeric-ids)
+    else
+        # From the card: contents, times and plain permission bits only. Owners come from this script, never from the
+        # card: root for system, the desktop account (the copy runs with its rights) for user.
+        opt=(-rlptHS --no-owner --no-group --no-super --no-devices --no-specials --no-acls --no-xattrs --info=nonreg0 --chmod=ug-s)
+        if [[ $kind == system ]]; then opt+=(--chmod=go-w); fi
+    fi
+    # The user's folders are copied with the user's rights: root never follows what the user or the card put there.
+    if [[ $kind == user ]]; then run=(as_user); fi
+    "${run[@]}" rsync "${opt[@]}" "$@" -- "$src/" "$dst/"
+}
+
+copy_verified() { # kind direction src dst: copy, then prove by checksum that nothing differs
+    local diff
+    transfer "$@" --delete || return 1
+    diff=$(transfer "$@" -nc --delete --itemize-changes) || return 1
+    [[ -z $diff ]] || { warn "verification of $4 failed:
+$diff"; return 1; }
+    sync
+}
+
+make_leaf() { # kind directory
+    if [[ $1 == user ]]; then install -d -m 0700 -o "$DUID" -g "$DGID" -- "$2"; else install -d -m 0700 -o root -g root -- "$2"; fi
+}
+
+# Bring one source directory back to a consistent state. The record is the commit point of both operations:
+#   record    -> the card copy is complete and valid; backup/ and staging/ are leftovers
+#   no record -> backup/ (offload not finished) or staging/ (restore finished copying) is the valid copy
+recover_one() { # source
+    local src=$1 name=${1##*/} backup staging rec line t u rel ino s id mm root rest valid=""
+    backup=$(work_path backup "$src")
+    staging=$(work_path staging "$src")
+    rec=$(record_of "$src") || return 1
+    [[ -n $rec || -e $backup || -e $staging ]] || return 0
+    anchor "$src" || return 1
+    line=$(mount_at "$src") || return 1
+    if [[ -n $rec ]]; then
+        rm -rf --one-file-system -- "$backup" "$staging" || return 1
+        [[ -z $line ]] || return 0
+        if [[ ! -e ./$name && ! -L ./$name ]]; then make_stub "$name" || return 1; fi
+        IFS='|' read -r t u s rel ino <<< "$rec"
+        if [[ $u == "$CARD_UUID" ]] && same_card; then attach "$src" "$rel" "$ino" || return 1; fi
+        return 0
+    fi
+    if [[ -n $line ]]; then
+        read -r id mm root rest <<< "$line"
+        one_line "$line" && [[ $root == "/$OFFDIR/"* ]] && release "$line" || return 1
+    fi
+    if [[ -e $backup ]]; then valid=$backup; elif [[ -e $staging ]]; then valid=$staging; fi
+    if [[ -n $valid ]]; then
+        drop_stub "$name" && mv -T -- "$valid" "./$name" || return 1
+    fi
+    rm -rf --one-file-system -- "$staging"
+}
+
+rollback() {
+    local rc=$? rec
+    trap - EXIT INT TERM
+    ((rc)) || rc=1
+    if recover_one "$RB_SRC" && rec=$(record_of "$RB_SRC"); then
+        # Delete a partial card copy only when it is certain that the data is back on internal storage.
+        if [[ -z $rec && -n $RB_PARTIAL ]] && same_card && card_dir "$RB_PARTIAL"; then
+            rm -rf --one-file-system -- "${MNT:?}/$RB_PARTIAL"
+        fi
+        echo "tb330xu-sd-ssd: $RB_TARGET stopped; no data was lost, $RB_SRC is usable" >&2
+    else
+        echo "tb330xu-sd-ssd: $RB_TARGET stopped; the data is on the card or in $WORK. Run: sudo tb330xu-sd-ssd recover" >&2
+    fi
+    exit "$rc"
+}
+arm_rollback() { RB_TARGET=$1 RB_SRC=$2 RB_PARTIAL=$3; trap rollback EXIT; trap 'exit 130' INT TERM; }
+disarm_rollback() { trap - EXIT INT TERM; RB_TARGET="" RB_SRC="" RB_PARTIAL=""; }
+
+offload_dir() { # target source
+    local t=$1 src=$2 name=${2##*/} rel dst kind backup rec ino
+    rel=$OFFDIR/$t/${src//\//_}
+    dst=$MNT/$rel
+    kind=$(kind_of "$src")
+    backup=$(work_path backup "$src")
+    rec=$(record_of "$src") || die "$STATE is unreadable or malformed"
+    if [[ -n $rec ]]; then note "$src is already offloaded"; return 0; fi
+    if [[ ! -e $src && ! -L $src ]]; then
+        [[ $t == projects ]] || { note "skip $src: it does not exist"; return 0; }
+        anchor "$src" || die "cannot create $src"
+        as_user mkdir -- "./$name"
+    fi
+    anchor "$src" || die "$src is not reachable without symlinks; not touching it"
+    [[ -d ./$name && ! -L ./$name ]] || die "$src is not a real directory; not touching it"
+    [[ $(stat -c %d -- "./$name") == "$(stat -c %d -- "$WORK/backup")" ]] || die "$src is not on internal storage"
+    [[ ! -e $dst && ! -L $dst ]] || die "$dst already exists on the card (an earlier installation?); move it away first"
+    ensure_idle "$src"
+    need_free "$src" "$MNT"
+    same_card || die "the card changed; nothing changed"
+    make_card_parents "$rel" || die "$MNT/$OFFDIR is not protected by root; not using it"
+    arm_rollback "offload $t" "$src" "$rel"
+    make_leaf "$kind" "$dst"
+    copy_verified "$kind" offload "$src" "$dst" || die "copying to the card failed"
+    # Detach the original from its path, then compare again: this catches writes made during the first copy.
+    mv -T -- "./$name" "$backup"
+    ensure_idle "$backup"
+    copy_verified "$kind" offload "$backup" "$dst" || die "copying to the card failed"
+    make_stub "$name" || die "cannot create the protected mount point $src"
+    ino=$(stat -c %i -- "$dst")
+    attach "$src" "$rel" "$ino" || die "cannot attach $dst"
+    same_card || die "the card changed"
+    add_record "$t|$CARD_UUID|$src|$rel|$ino" || die "cannot write $STATE"
+    disarm_rollback
+    rm -rf --one-file-system -- "$backup" || warn "could not delete $backup"
+    note "$t: $src now lives on the card"
+}
+
+cmd_offload() {
+    need_root
+    local t=${1:-} type src dirs
+    [[ -n $t && $# -eq 1 ]] || die "usage: offload <target>"
+    dirs=$(target_dirs "$t")
+    load_card
+    type=$(probe TYPE "$CARD_DEV") || die "cannot read $CARD_DEV"
+    [[ $type == ext4 ]] || die "offload needs ext4 (permissions, symlinks); see format-ext4"
+    prepare_work || die "$WORK is not a directory protected by root"
+    while IFS= read -r src; do
+        recover_one "$src" || die "cannot finish the interrupted operation on $src"
+        offload_dir "$t" "$src"
+    done <<< "$dirs"
+}
+
+restore_dir() { # target source rel inode
+    local t=$1 src=$2 rel=$3 ino=$4 name=${2##*/} dst=$MNT/$3 kind staging line id mm root rest
+    kind=$(kind_of "$src")
+    staging=$(work_path staging "$src")
+    card_dir "$rel" || die "$dst is missing on the card or not protected by root"
+    [[ $(stat -c %i -- "$dst") == "$ino" ]] || die "$dst is not the folder that was offloaded"
+    anchor "$src" || die "$src is not reachable without symlinks; not touching it"
+    [[ $(stat -c %d -- .) == "$(stat -c %d -- "$WORK/staging")" ]] || die "${src%/*} is not on internal storage"
+    line=$(mount_at "$src") || die "cannot read the mount table"
+    if [[ -n $line ]]; then
+        read -r id mm root rest <<< "$line"
+        one_line "$line" && [[ $mm == "$CARD_MM" && $root == "/$rel" ]] || die "$src holds a different mount; not touching it"
+    else
+        is_stub "$name" || die "$src is not the empty stub left by offload; not touching it"
+    fi
+    ensure_idle "$src"
+    ensure_idle "$dst"
+    need_free "$dst" "$WORK"
+    arm_rollback "restore $t" "$src" ""
+    make_leaf "$kind" "$staging"
+    copy_verified "$kind" restore "$dst" "$staging" || die "copying from the card failed"
+    if [[ -n $line ]]; then release "$line" || die "$src is busy: close the programs using it"; fi
+    # Nobody can reach the folder through $src any more; pick up what changed during the first copy.
+    ensure_idle "$dst"
+    same_card && card_dir "$rel" && [[ $(stat -c %i -- "$dst") == "$ino" ]] || die "the card changed"
+    copy_verified "$kind" restore "$dst" "$staging" || die "copying from the card failed"
+    same_card || die "the card changed"
+    drop_stub "$name" || die "cannot remove the stub $src"
+    forget_record "$src" || die "cannot write $STATE"
+    mv -T -- "$staging" "./$name"
+    disarm_rollback
+    if same_card && card_dir "$rel"; then rm -rf --one-file-system -- "$dst" || warn "could not delete $dst"; fi
+    note "$t: $src is back on internal storage"
+}
+
+cmd_restore() {
+    need_root
+    local t=${1:-} list u src rel ino x
+    [[ -n $t && $# -eq 1 ]] || die "usage: restore <target>"
+    target_dirs "$t" > /dev/null
+    load_card
+    prepare_work || die "$WORK is not a directory protected by root"
+    list=$(records) || die "$STATE is unreadable or malformed"
+    list=$(awk -F'|' -v t="$t" '$1 == t' <<< "$list")
+    [[ -n $list ]] || die "$t is not offloaded"
+    while IFS='|' read -r x u src rel ino; do
+        [[ $u == "$CARD_UUID" ]] || die "$x is on another card (uuid $u)"
+        recover_one "$src" || die "cannot finish the interrupted operation on $src"
+        restore_dir "$t" "$src" "$rel" "$ino"
+    done <<< "$list"
+}
+
+cmd_recover() {
+    need_root
+    local t dirs src line failed=0
+    line=$(mount_at "$MNT") || die "cannot read the mount table"
+    if [[ -n $line ]]; then load_card; fi
+    prepare_work || die "$WORK is not a directory protected by root"
+    for t in "${TARGETS[@]}"; do
+        dirs=$(target_dirs "$t")
+        while IFS= read -r src; do
+            recover_one "$src" || { warn "$src needs manual attention; its data is on the card or in $WORK"; failed=1; }
+        done <<< "$dirs"
+    done
+    cd /
+    ((failed == 0)) || exit 1
+    note "nothing left to recover"
+}
+
+main() {
+    local cmd=${1:-}
+    [[ $# -eq 0 ]] || shift
+    case $cmd in
+        status) resolve_user; cmd_status ;;
+        mount | unmount | format-ext4 | offload | restore | recover)
+            need_root
+            umask 022
+            # unmount uses nothing of the account, and a damaged $CONF must not keep a card mounted.
+            [[ $cmd == unmount ]] || resolve_user
+            exec 9> "$LOCK"
+            flock -w "$LOCK_WAIT" 9 || die "another tb330xu-sd-ssd is running"
+            case $cmd in
+                mount) cmd_mount "$@" ;;
+                unmount) cmd_unmount "$@" ;;
+                format-ext4) cmd_format "$@" ;;
+                offload) cmd_offload "$@" ;;
+                restore) cmd_restore "$@" ;;
+                recover) cmd_recover ;;
+            esac
+            ;;
+        -h | --help | help) usage ;;
+        *) usage >&2; exit 2 ;;
+    esac
+}
+
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

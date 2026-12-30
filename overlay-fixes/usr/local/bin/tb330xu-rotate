@@ -1,0 +1,57 @@
+#!/usr/bin/python3
+"""Cycle the built-in panel's orientation using Mutter DisplayConfig."""
+import subprocess
+
+import gi
+
+gi.require_version("Gio", "2.0")
+from gi.repository import Gio, GLib
+
+ORIENTATIONS = ("landscape", "portrait", "landscape_flip", "portrait_flip")
+INTERFACE = "org.gnome.Mutter.DisplayConfig"
+
+
+def main():
+    proxy = Gio.DBusProxy.new_for_bus_sync(
+        Gio.BusType.SESSION, Gio.DBusProxyFlags.NONE, None, INTERFACE,
+        "/org/gnome/Mutter/DisplayConfig", INTERFACE, None,
+    )
+
+    def call(method, arguments=None):
+        return proxy.call_sync(method, arguments, Gio.DBusCallFlags.NONE, 5000, None)
+
+    serial, monitors, logical, properties = call("GetCurrentState").unpack()
+    modes = {}
+    built_in = set()
+    for (connector, *_), available_modes, attributes in monitors:
+        if attributes.get("is-builtin") or connector.startswith("DSI-"):
+            built_in.add(connector)
+        for mode_id, _width, _height, _rate, _scale, _scales, flags in available_modes:
+            if flags.get("is-current"):
+                modes[connector] = mode_id
+                break
+
+    config = []
+    panel_transform = None
+    for x, y, scale, transform, primary, specs, _ in logical:
+        if any(connector in built_in for connector, *_ in specs):
+            panel_transform = (transform + 1) % len(ORIENTATIONS)
+            transform = panel_transform
+        members = [(connector, modes[connector], {}) for connector, *_ in specs]
+        config.append((x, y, scale, transform, primary, members))
+    if panel_transform is None:
+        raise SystemExit("Mutter did not report an active built-in panel")
+
+    options = {}
+    if "layout-mode" in properties:
+        options["layout-mode"] = GLib.Variant("u", properties["layout-mode"])
+    args = GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, config, options))
+    call("ApplyMonitorsConfig", args)
+    subprocess.run(
+        ["/usr/bin/pkexec", "/usr/libexec/tb330xu-set-orientation",
+         ORIENTATIONS[panel_transform]], check=True,
+    )
+
+
+if __name__ == "__main__":
+    main()

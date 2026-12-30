@@ -1,0 +1,22 @@
+#!/usr/bin/python3
+"""Publish the tablet panel transform for the system stylus service."""
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+ORIENTATIONS = ("landscape", "portrait", "landscape_flip", "portrait_flip")
+
+if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in ORIENTATIONS:
+    sys.exit("Usage (root): tb330xu-set-orientation " + "|".join(ORIENTATIONS))
+
+with tempfile.NamedTemporaryFile(mode="w", dir="/run", prefix=".tb330xu-orient.",
+                                 delete=False) as state:
+    temporary = Path(state.name)
+    try:
+        state.write(sys.argv[1] + "\n")
+        state.flush()
+        os.fchmod(state.fileno(), 0o644)
+        temporary.replace("/run/tb330xu-orient")
+    finally:
+        temporary.unlink(missing_ok=True)

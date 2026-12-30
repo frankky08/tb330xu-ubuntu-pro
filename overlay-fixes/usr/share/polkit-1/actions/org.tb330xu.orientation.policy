@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<policyconfig>
+  <action id="org.tb330xu.orientation">
+    <description>Update the tablet stylus orientation</description>
+    <message>Authentication is required to update the stylus orientation</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/tb330xu-set-orientation</annotate>
+  </action>
+</policyconfig>

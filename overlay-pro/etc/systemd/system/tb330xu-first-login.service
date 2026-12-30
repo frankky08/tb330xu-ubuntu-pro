@@ -1,0 +1,13 @@
+# Images ship with the desktop account locked. This gives the tablet its own one-time password before the first login
+# screen; the flag file exists until the owner has replaced it.
+[Unit]
+Description=One-time password of this tablet for the first login
+ConditionPathExists=/var/lib/tb330xu/first-login
+Before=gdm.service accounts-daemon.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tb330xu-first-login
+
+[Install]
+WantedBy=gdm.service

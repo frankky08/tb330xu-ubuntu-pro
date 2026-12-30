@@ -1,0 +1,209 @@
+#!/usr/bin/python3
+"""Apply the lowest of the existing, thermal and screen-off CPU ceilings."""
+import ctypes
+import json
+import logging
+import os
+from pathlib import Path
+import runpy
+import select
+import signal
+import tempfile
+import time
+
+BACKLIGHT = Path("/sys/class/backlight")
+CPUFREQ = Path("/sys/devices/system/cpu/cpufreq")
+BASELINE = Path("/run/tb330xu-powersave-baseline.json")
+DEFAULTS = Path("/etc/default/tb330xu")
+# IN_MODIFY, IN_ATTRIB, IN_DELETE_SELF and IN_MOVE_SELF.
+INOTIFY_EVENTS = 0x0002 | 0x0004 | 0x0400 | 0x0800
+LIBC = ctypes.CDLL(None, use_errno=True)
+LIBC.inotify_add_watch.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32)
+
+
+def backlight_order(defaults=DEFAULTS):
+    try:
+        config = Path(defaults).read_text().splitlines()
+    except OSError as exc:
+        raise SystemExit(f"cannot read {defaults}: {exc}") from exc
+    modes = [line.partition("=")[2] for line in config if line.startswith("TB_DRM_MODE=")]
+    if len(modes) != 1 or modes[0] not in ("simpledrm", "mdrm"):
+        raise SystemExit(f"missing, duplicate or invalid TB_DRM_MODE in {defaults}")
+    if modes[0] == "mdrm":
+        return ("lcd-backlight", "tb330fu_bl")
+    return ("tb330fu_bl", "lcd-backlight")
+
+
+BACKLIGHT_NAMES = ("tb330fu_bl", "lcd-backlight")
+
+
+def backlight():
+    for name in BACKLIGHT_NAMES:
+        node = BACKLIGHT / name / "bl_power"
+        if node.is_file() and os.access(node, os.R_OK):
+            return node
+    return None
+
+
+def load_baseline():
+    try:
+        data = json.loads(BASELINE.read_text())
+        if not isinstance(data, dict):
+            raise ValueError("expected per-policy limits")
+        saved = {}
+        for name in ("policy0", "policy6"):
+            if name not in data:
+                continue
+            record = data[name]
+            if (isinstance(record, dict) and {"baseline", "last"} <= record.keys()
+                    and record.keys() <= {"baseline", "last", "pending"}
+                    and all(type(value) is int and value > 0 for value in record.values())):
+                saved[name] = record
+            else:
+                logging.warning("%s: invalid limits for %s", BASELINE, name)
+        return saved
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        logging.warning("%s: %s", BASELINE, exc)
+        return {}
+
+
+def save_baseline(saved):
+    tmp = tempfile.NamedTemporaryFile(mode="w", dir=BASELINE.parent,
+                                      prefix=BASELINE.name + ".", delete=False)
+    try:
+        with tmp:
+            json.dump(saved, tmp)
+        os.replace(tmp.name, BASELINE)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+class Limits:
+    def __init__(self, guard):
+        self.guard = guard
+        self.level = len(guard["LEVELS"]) - 1
+        self.saved = load_baseline()
+        self.dirty = False
+
+    def remember(self, name, baseline, last, pending=None):
+        record = {"baseline": baseline, "last": last}
+        if pending is not None:
+            record["pending"] = pending
+        if self.saved.get(name) == record and not self.dirty:
+            return
+        self.saved[name] = record
+        self.dirty = True
+        try:
+            save_baseline(self.saved)
+            self.dirty = False
+        except OSError as exc:
+            # Keep enforcing thermal limits and retry on the next poll.
+            logging.warning("%s: %s", BASELINE, exc)
+
+    def apply(self, off):
+        levels = self.guard["LEVELS"]
+        temp = self.guard["battery_temp_c"]()
+        if temp is not None:
+            while self.level + 1 < len(levels) and temp >= levels[self.level + 1][0]:
+                self.level += 1
+            while self.level and temp < levels[self.level][0] - self.guard["HYST_C"]:
+                self.level -= 1
+            try:
+                Path(self.guard["PPM_TEMP"]).write_text(str(int((temp + 8) * 1000)))
+            except OSError:
+                pass
+
+        for name, ceiling in zip(("policy0", "policy6"), levels[self.level][1:]):
+            policy = CPUFREQ / name
+            cap = policy / "scaling_max_freq"
+            try:
+                current = int(cap.read_text())
+                record = self.saved.get(name, {})
+                baseline = record.get("baseline", current)
+                if current not in (record.get("last"), record.get("pending")):
+                    baseline = min(baseline, current)
+                requested_max = min(baseline, ceiling or baseline)
+                if off:
+                    requested_max = min(requested_max, int((policy / "cpuinfo_min_freq").read_text()))
+                if requested_max != current:
+                    # A restart on either side of the sysfs write can see either value.
+                    self.remember(name, baseline, current, requested_max)
+                    if requested_max > current:
+                        node = backlight()
+                        if not node or node.read_text().strip() != "0" or temp is None:
+                            self.remember(name, baseline, current)
+                            continue
+                    if int(cap.read_text()) != current:
+                        self.remember(name, baseline, current)
+                        continue
+                    cap.write_text(f"{requested_max}\n")
+                    readback_max = int(cap.read_text())
+                    # A lower readback may be a concurrent controller's ceiling.
+                    if readback_max < requested_max:
+                        baseline = readback_max
+                    last = requested_max
+                elif "pending" not in record and record.get("last", current) > baseline:
+                    # A poll without a write must not claim the lower external cap.
+                    last = record["last"]
+                else:
+                    last = current
+                self.remember(name, baseline, last)
+            except FileNotFoundError:
+                # A temporarily offline policy may return with our limit intact.
+                continue
+            except (OSError, ValueError) as exc:
+                logging.warning("%s: %s", policy, exc)
+
+
+def watch(node, limits):
+    changes = LIBC.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        with node.open() as power:
+            poll = select.poll()
+            poll.register(power, select.POLLPRI | select.POLLERR)
+            if changes >= 0 and LIBC.inotify_add_watch(changes, os.fsencode(node), INOTIFY_EVENTS) >= 0:
+                poll.register(changes, select.POLLIN)
+            while backlight() == node:
+                power.seek(0)
+                off = power.read().strip() != "0"
+                limits.apply(off)
+                # sysfs_notify or a write wakes us immediately. Keep thermal polling
+                # within the original guard interval even on drivers without events.
+                timeout_ms = 5000 if off else 3000
+                for descriptor, _ in poll.poll(timeout_ms):
+                    if descriptor == changes:
+                        try:
+                            os.read(changes, 4096)
+                        except BlockingIOError:
+                            pass
+    finally:
+        if changes >= 0:
+            os.close(changes)
+
+
+def terminate(_signal, _frame):
+    raise SystemExit(0)
+
+
+def main():
+    global BACKLIGHT_NAMES
+    BACKLIGHT_NAMES = backlight_order()
+    signal.signal(signal.SIGTERM, terminate)
+    # The XU thermalguard unit aliases this daemon. Reuse FU thresholds and sensor.
+    limits = Limits(runpy.run_path("/usr/local/sbin/tb330fu-thermalguard"))
+    while True:
+        node = backlight()
+        if node:
+            try:
+                watch(node, limits)
+                continue
+            except OSError as exc:
+                logging.warning("%s: %s", node, exc)
+        limits.apply(True)
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

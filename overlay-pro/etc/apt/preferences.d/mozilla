@@ -1,0 +1,8 @@
+Package: *
+Pin: origin packages.mozilla.org
+Pin-Priority: 1000
+
+# Ubuntu's "firefox" is only a wrapper that installs the snap.
+Package: firefox*
+Pin: release o=Ubuntu
+Pin-Priority: -1

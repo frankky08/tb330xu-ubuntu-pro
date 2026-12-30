@@ -1,0 +1,1094 @@
+diff --git a/rootfs/build-rootfs.sh b/rootfs/build-rootfs.sh
+index e9bf293..8b8b1d8 100755
+--- a/rootfs/build-rootfs.sh
++++ b/rootfs/build-rootfs.sh
+@@ -58,7 +58,12 @@ EOF
+ sh_chroot() { chroot "$R" /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C "$@"; }
+ 
+ note "3. packages"
+-pk=$(grep -v -E '^\s*(#|$)' "$TB_ROOT/rootfs/packages.txt" | tr '\n' ' ')
++package_list="$TB_ROOT/rootfs/packages.txt"
++if [ "${TB_XU_ROOTFS:-0}" = 1 ]; then
++    pk=$(awk 'NF && $1 !~ /^#/ && $1 !~ /^(language-pack-zh-hans|language-pack-gnome-zh-hans|ibus-libpinyin)$/ { print $1 }' "$package_list" | tr '\n' ' ')
++else
++    pk=$(grep -v -E '^\s*(#|$)' "$package_list" | tr '\n' ' ')
++fi
+ [ -n "${TB_WITH_PLASMA:-}" ] && pk="$pk $(grep -v -E '^\s*(#|$)' "$TB_ROOT/rootfs/packages-plasma.txt" | tr '\n' ' ')"
+ sh_chroot apt-get update
+ # shellcheck disable=SC2086
+@@ -72,17 +77,23 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
+     install -d -m 0700 -o 1000 -g 1000 "$R/home/$TB_USER/.ssh"
+     install -m 0600 -o 1000 -g 1000 "$TB_SSH_PUBKEY" "$R/home/$TB_USER/.ssh/authorized_keys"
+ fi
+-printf 'en_US.UTF-8 UTF-8\nzh_CN.UTF-8 UTF-8\n' > "$R/etc/locale.gen"; sh_chroot locale-gen
+-echo 'LANG=zh_CN.UTF-8' > "$R/etc/default/locale"
++if [ "${TB_XU_ROOTFS:-0}" = 1 ]; then
++    printf 'en_US.UTF-8 UTF-8\nth_TH.UTF-8 UTF-8\n' > "$R/etc/locale.gen"
++    echo 'LANG=en_US.UTF-8' > "$R/etc/default/locale"
++else
++    printf 'en_US.UTF-8 UTF-8\nzh_CN.UTF-8 UTF-8\n' > "$R/etc/locale.gen"
++    echo 'LANG=zh_CN.UTF-8' > "$R/etc/default/locale"
++fi
++sh_chroot locale-gen
+ ln -sf "/usr/share/zoneinfo/$TB_TZ" "$R/etc/localtime"; echo "$TB_TZ" > "$R/etc/timezone"
+ echo tb330fu > "$R/etc/hostname"
+ 
+ note "5. overlay (services, scripts, configuration)"
+-cp -a "$TB_ROOT/rootfs/overlay/." "$R/"
+-[ -n "${TB_DEV:-}" ] && cp -a "$TB_ROOT/rootfs/overlay-dev/." "$R/"
++cp -a --no-preserve=ownership "$TB_ROOT/rootfs/overlay/." "$R/"
++[ -n "${TB_DEV:-}" ] && cp -a --no-preserve=ownership "$TB_ROOT/rootfs/overlay-dev/." "$R/"
+ chmod 0755 "$R"/usr/local/sbin/tb330fu-* "$R"/usr/libexec/tb330fu-* "$R"/usr/libexec/tb330fu/* 2>/dev/null || true
+ chown -R 1000:1000 "$R/home/$TB_USER" 2>/dev/null || true
+-[ "$TB_USER" = ubuntu ] || echo "NOTE: the overlay assumes the account ubuntu (uid 1000): units, tb330fu-keysd and the dconf profile name it"
++printf 'TB_USER=%s\nTB_DRM_MODE=%s\n' "$TB_USER" "${TB_DRM_MODE:-simpledrm}" > "$R/etc/default/tb330xu"
+ # tb330fu-devd: the vendor kernel has no devtmpfs, this daemon creates the device nodes from uevents (upstream sources, GPL-3.0-or-later)
+ [ -f "$TB_UPSTREAM/src/devd/tb330fu-devd.c" ] || die "upstream sources missing (scripts/kernel/fetch-upstream.sh)"
+ aarch64-linux-gnu-gcc -static -O2 -g0 -std=c11 -Wall -Wextra -Wpedantic "$TB_UPSTREAM/src/devd/tb330fu-devd.c" "$TB_UPSTREAM/src/devd/generated_ueventd_policy.c" -o "$R/usr/local/sbin/tb330fu-devd"
+@@ -91,23 +102,60 @@ install -d "$R/usr/share/tb330fu"
+ 
+ note "6. kernel modules built by this project"
+ M=$R/usr/lib/tb330fu/modules; install -d "$M" "$R/usr/lib/tb330fu/cpufreq"
+-for m in simpledrm panfrost tb330fu_gkiunlock tb330fu_shot tb330fu_peek tb330fu_spmstub; do install -m 0644 "$TB_MODOUT/$m.ko" "$M/$m.ko"; done
++for m in simpledrm panfrost tb330fu_gkiunlock tb330fu_shot tb330fu_peek; do install -m 0644 "$TB_MODOUT/$m.ko" "$M/$m.ko"; done
++if [ "${TB_XU_ROOTFS:-0}" != 1 ]; then
++    install -m 0644 "$TB_MODOUT/tb330fu_spmstub.ko" "$M/"
++fi
+ install -m 0644 "$TB_MODOUT/simpledrm.ko" "$M/simpledrm.ko.good"      # fallback of tb330fu-gpu.sh if a newer simpledrm.ko is ever refused
+ install -m 0644 "$TB_MODOUT/tb330fu_ppmtemp.ko" "$R/usr/lib/tb330fu/cpufreq/"
+ 
+-note "6b. in-tree kernel modules (zram, squashfs, rfcomm, bnep, hidp, ...) of the kernel build that is flashed as boot.img"
+-if [ -f "$TB_DIST/kernel-modules.tar" ]; then
+-    tar xf "$TB_DIST/kernel-modules.tar" -C "$R"
+-    sh_chroot depmod "$TB_KREL_TARGET"
+-else
+-    echo "WARNING: $TB_DIST/kernel-modules.tar not found (scripts/kernel/stage-modules.sh): no zram swap, squashfs, rfcomm/bnep/hidp"
++note "6b. in-tree modules for the target kernel"
++stage_modules=yes
++if [[ ${TB_XU_ROOTFS:-0} == 1 ]]; then
++    cfg="$R/usr/share/tb330fu/kernel-config.row074"
++    test -s "$cfg" || die "target boot-debug config missing"
++    for option in CONFIG_SWAP CONFIG_MODVERSIONS; do
++        grep -Fxq "$option=y" "$cfg" || die "target requires $option=y"
++    done
++    for option in CONFIG_CRYPTO_ZSTD CONFIG_ZSTD_COMPRESS; do
++        grep -Eq "^$option=[ym]$" "$cfg" || die "target lacks $option"
++    done
++    if grep -Fxq CONFIG_ZRAM=y "$cfg"; then
++        [[ ${TB_ZRAM_BUILTIN:-} == 1 ]] || die "ZRAM builtin verification missing"
++        printf '%s\n' "$TB_KREL_TARGET" > "$R/usr/share/tb330fu/zram-builtin.verified"
++        grep -Eq '^CONFIG_(CRYPTO_ZSTD|ZSTD_COMPRESS)=m$' "$cfg" || stage_modules=no
++    else
++        grep -Fxq CONFIG_ZRAM=m "$cfg" && [[ ${TB_ZRAM_BUILTIN:-} == 0 ]] ||
++            die "no verified ZRAM support in the target kernel"
++    fi
++fi
++if [[ "$stage_modules" == yes ]]; then
++    if [ -s "$TB_DIST/kernel-modules.tar" ]; then
++        tar xf "$TB_DIST/kernel-modules.tar" -C "$R"
++        sh_chroot depmod "$TB_KREL_TARGET"
++    elif [[ ${TB_XU_ROOTFS:-0} == 1 ]]; then
++        die "target ZRAM module archive missing"
++    else
++        echo "WARNING: $TB_DIST/kernel-modules.tar not found (scripts/kernel/stage-modules.sh)"
++    fi
++    if [[ ${TB_XU_ROOTFS:-0} == 1 ]]; then
++        dir="$R/usr/lib/modules/$TB_KREL_TARGET"
++        test -s "$dir/modules.dep" || die "depmod produced no target dependency index"
++        for pair in ZRAM:zram ZSMALLOC:zsmalloc CRYPTO_ZSTD:zstd ZSTD_COMPRESS:zstd_compress; do
++            grep -Fxq "CONFIG_${pair%:*}=m" "$cfg" || continue
++            m=${pair#*:}
++            test -s "$dir/kernel/$m.ko" && grep -Fq "kernel/$m.ko:" "$dir/modules.dep" ||
++                die "mandatory module $m.ko missing from target rootfs or modules.dep"
++            sh_chroot modprobe --show-depends --set-version "$TB_KREL_TARGET" "$m"
++        done
++    fi
+ fi
+ 
+ note "7. vendor files from your firmware"
+ if [ -d "$VF" ]; then
+     install -d "$R/vendor/firmware" "$R/usr/lib/tb330fu/conn" "$R/usr/lib/tb330fu/keys" "$R/usr/lib/tb330fu/audio"
+-    cp -a "$VF/firmware/." "$R/vendor/firmware/"; cp -a "$VF/conn/." "$R/usr/lib/tb330fu/conn/"
+-    cp -a "$VF/keys/." "$R/usr/lib/tb330fu/keys/"; cp -a "$VF/cpufreq/." "$R/usr/lib/tb330fu/cpufreq/"; cp -a "$VF/audio/." "$R/usr/lib/tb330fu/audio/"
++    cp -a --no-preserve=ownership "$VF/firmware/." "$R/vendor/firmware/"; cp -a --no-preserve=ownership "$VF/conn/." "$R/usr/lib/tb330fu/conn/"
++    cp -a --no-preserve=ownership "$VF/keys/." "$R/usr/lib/tb330fu/keys/"; cp -a --no-preserve=ownership "$VF/cpufreq/." "$R/usr/lib/tb330fu/cpufreq/"; cp -a --no-preserve=ownership "$VF/audio/." "$R/usr/lib/tb330fu/audio/"
+     chmod 0644 "$R"/usr/lib/tb330fu/*/*.ko
+ else
+     echo "WARNING: $VF not found: no Wi-Fi, Bluetooth, power/volume keys or CPU frequency scaling (see rootfs/collect-vendor-files.sh)"
+diff --git a/rootfs/collect-vendor-files.sh b/rootfs/collect-vendor-files.sh
+index 56132c2..8704ba1 100755
+--- a/rootfs/collect-vendor-files.sh
++++ b/rootfs/collect-vendor-files.sh
+@@ -18,19 +18,30 @@ DLKM=${2:?usage: $0 <vendor firmware dir> <vendor_dlkm module dir> [out dir]}
+ OUT=${3:-$TB_ROOTFS_WORK/vendor-files}
+ HERE=$TB_ROOT/rootfs/vendor
+ mkdir -p "$OUT"/{firmware,conn,keys,cpufreq,audio}
++missing=0
+ copy_list() {   # <list file> <source dir> <dest dir> [suffix]
+     local n=0 miss=0 f
+-    while IFS= read -r f; do
++    while IFS= read -r f || [[ -n $f ]]; do
+         case "$f" in ''|'#'*) continue ;; esac
+-        if [ -f "$2/$f$4" ]; then cp "$2/$f$4" "$3/"; n=$((n + 1)); else echo "missing: $2/$f$4"; miss=$((miss + 1)); fi
++        # ZUI 17.0.102 ships an empty connfem.cfg. It must still be present.
++        if [[ -f "$2/$f${4:-}" && ( -s "$2/$f${4:-}" || "$f${4:-}" == connfem.cfg ) ]]; then
++            cp "$2/$f${4:-}" "$3/"
++            n=$((n + 1))
++        else
++            echo "missing or empty: $2/$f${4:-}" >&2
++            miss=$((miss + 1))
++        fi
+     done < "$1"
+     echo "$(basename "$1"): $n copied, $miss missing"
++    (( n + miss > 0 )) || die "empty vendor list: $1"
++    missing=$((missing + miss))
+ }
+ copy_list "$HERE/firmware.list" "$FW" "$OUT/firmware"
+ copy_list "$HERE/conn-modules.list" "$DLKM" "$OUT/conn" .ko
+ copy_list "$HERE/keys-modules.list" "$DLKM" "$OUT/keys" .ko
+ copy_list "$HERE/cpufreq-modules.list" "$DLKM" "$OUT/cpufreq" .ko
+ copy_list "$HERE/audio-modules.list" "$DLKM" "$OUT/audio" .ko
++(( missing == 0 )) || die "$missing mandatory vendor files missing or empty"
+ cp "$HERE/audio-order.txt" "$OUT/audio/order.txt"
+ cp "$HERE/conn-order.txt" "$OUT/conn/order.txt"
+ cp "$HERE/conn-order-bt.txt" "$OUT/conn/order_bt.txt"
+diff --git a/rootfs/make-image.sh b/rootfs/make-image.sh
+index edd770d..0dda7f7 100755
+--- a/rootfs/make-image.sh
++++ b/rootfs/make-image.sh
+@@ -11,7 +11,17 @@ need mke2fs e2fsck truncate tar
+ SRC=${1:-$TB_ROOTFS_WORK/tree}
+ SIZE=${TB_ROOTFS_SIZE:-6G}
+ OUT=$TB_DIST/rootfs.ext4
+-W=$TB_ROOTFS_WORK/image; rm -rf "$W"; mkdir -p "$W" "$TB_DIST"
++mkdir -p "$TB_ROOTFS_WORK" "$TB_DIST"
++W=$(mktemp -d "$TB_ROOTFS_WORK/image.XXXXXXXX")
++cleanup() {
++    local status=$?
++    trap - EXIT
++    rm -rf -- "$W" || { [ "$status" -ne 0 ] || status=1; }
++    exit "$status"
++}
++trap cleanup EXIT
++trap 'exit 130' INT
++trap 'exit 143' TERM
+ if [ -d "$SRC" ]; then T=$SRC; else T=$W/tree; mkdir -p "$T"; tar xpf "$SRC" -C "$T" --numeric-owner --xattrs --acls; fi
+ # directories that are not part of a capture but must exist
+ mkdir -p "$T"/{proc,sys,dev,run,tmp,mnt,media} "$T/var/cache/apt/archives/partial" "$T/var/lib/apt/lists/partial" "$T/var/log/journal"
+diff --git a/rootfs/overlay/etc/environment.d/90-tb330fu.conf b/rootfs/overlay/etc/environment.d/90-tb330fu.conf
+deleted file mode 100644
+index 62041cc..0000000
+--- a/rootfs/overlay/etc/environment.d/90-tb330fu.conf
++++ /dev/null
+@@ -1,2 +0,0 @@
+-# no user namespaces in the gda kernel: bubblewrap based sandboxes (WebKitGTK, thumbnailers) cannot start
+-WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service b/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service
+index e16a8cb..81aa400 100644
+--- a/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service
++++ b/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service
+@@ -1,7 +1,7 @@
+ [Unit]
+ Description=TB330FU CPU frequency scaling (vendor cpufreq_v2 stack: SSPM + CPU_DVFS)
+ After=tb330fu-devd.service local-fs.target
+-Before=tb330fu-gpu.service tb330fu-conn.service tb330fu-gnome.service graphical.target
++Before=tb330fu-conn.service
+ 
+ [Service]
+ Type=oneshot
+diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service b/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
+index ae7099c..85be924 100644
+--- a/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
++++ b/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
+@@ -1,7 +1,6 @@
+ [Unit]
+-Description=TB330FU touch proxy (re-emits the Himax touchscreen as a clean touchscreen once the GNOME session is up)
+-After=tb330fu-gnome.service
+-PartOf=tb330fu-gnome.service
++Description=TB330FU touch proxy (re-emits the Himax touchscreen as a clean touchscreen for the desktop)
++Before=gdm.service gdm3.service display-manager.service
+ 
+ [Service]
+ Type=simple
+diff --git a/rootfs/overlay/usr/libexec/tb330fu-audio.sh b/rootfs/overlay/usr/libexec/tb330fu-audio.sh
+index 7c2db53..556e81b 100755
+--- a/rootfs/overlay/usr/libexec/tb330fu-audio.sh
++++ b/rootfs/overlay/usr/libexec/tb330fu-audio.sh
+@@ -4,6 +4,7 @@
+ # The stock modules are loaded in dependency order from /usr/lib/tb330fu/audio (order.txt).  snd-soc-mt6768-afe imports three functions of the vendor system
+ # power manager (MTK_INTERNAL_SPM.ko: SPM resource requests, idle notifier); that module drags in 17 more vendor modules and the SPM firmware, so
+ # tb330fu_spmstub.ko (no-op functions, exported under the CRCs the audio driver expects) stands in for it.
++# On XU the modem stack provides the real CCCI and SPM exports instead.
+ # Needs: i2c-mt65xx (loaded with the OTG chain), the PMIC (regulators, auxadc, efuse), /vendor/firmware/aw883xx_acf.bin.
+ # Crash-loop guard: /var/lib/tb330fu/no-audio exists -> do nothing; /var/lib/tb330fu/audio-started exists -> the previous boot died within 2 minutes of the
+ # bring-up: skip it this time.  (A panic here must not cost the desktop.)
+@@ -11,35 +12,49 @@ A=/usr/lib/tb330fu/audio
+ M=/usr/lib/tb330fu/modules
+ D=/var/lib/tb330fu
+ K() { echo "TB330FU audio: $*" > /dev/kmsg; echo "$*"; }
++mkdir -p "$D" || exit 1
+ [ -e "$D/no-audio" ] && { K "skipped: $D/no-audio exists"; exit 0; }
+ if [ -e "$D/audio-started" ]; then
+     K "the previous boot did not survive the audio bring-up (marker $D/audio-started): skipping it this time"
+     rm -f "$D/audio-started"; sync; exit 0
+ fi
+-[ -s "$A/order.txt" ] || { K "no module list $A/order.txt"; exit 0; }
++[ -s "$A/order.txt" ] || { K "no module list $A/order.txt"; exit 1; }
+ # the PA bus: i2c-mt65xx comes with the OTG chain a few seconds after boot
+ i=0
+ while [ ! -d /sys/bus/platform/devices/1100f000.i2c ] && [ "$i" -lt 90 ]; do i=$((i + 1)); sleep 1; done
+ [ -d /sys/bus/platform/devices/1100f000.i2c ] || { K "i2c@1100f000 is not there (OTG chain not loaded?): no audio"; exit 0; }
+-: > "$D/audio-started"; sync
+ ins() {   # $1 = path of the .ko
+     n=$(basename "$1" .ko | tr - _)
+     [ -d "/sys/module/$n" ] && return 0
+     out=$(insmod "$1" 2>&1) && { K "loaded $(basename "$1")"; return 0; }
+     K "insmod $(basename "$1") FAILED: $out"; return 1
+ }
+-ins "$M/tb330fu_spmstub.ko" || exit 1
++if [ -d /usr/lib/tb330fu/modem ]; then
++    for provider in ccci_md_all MTK_INTERNAL_SPM; do
++        [ -d "/sys/module/$provider" ] || { K "missing audio provider $provider"; exit 1; }
++    done
++fi
++# Record only an actual load attempt. An unavailable modem must not suppress the next boot.
++: > "$D/audio-started" || exit 1
++sync
++if [ ! -d /usr/lib/tb330fu/modem ]; then
++    ins "$M/tb330fu_spmstub.ko" || exit 1
++fi
+ while read -r m; do
+     case "$m" in ''|'#'*) continue ;; esac
+     ins "$A/$m.ko" || exit 1
+ done < "$A/order.txt"
+ # the sound card appears when the machine driver finds all its components (AFE, codec, 4 amplifiers)
+ i=0
+-while ! grep -q '[0-9]' /proc/asound/cards 2>/dev/null && [ "$i" -lt 30 ]; do i=$((i + 1)); sleep 1; done
+-if grep -q '[0-9]' /proc/asound/cards 2>/dev/null; then
++while ! grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+\[' /proc/asound/cards 2>/dev/null && [ "$i" -lt 30 ]; do i=$((i + 1)); sleep 1; done
++if grep -Eq '^[[:space:]]*[0-9]+[[:space:]]+\[' /proc/asound/cards 2>/dev/null; then
+     K "sound card: $(grep -E '^ *[0-9]' /proc/asound/cards | head -3 | tr '\n' ' ')"
+ else
+     K "no sound card after loading the modules (dmesg | grep -i -E 'asoc|snd|aw883|mt6358|afe')"
++    exit 1
+ fi
+-systemd-run --quiet --no-block --unit=tb330fu-audio-guard-clear --on-active=120 /bin/sh -c "rm -f $D/audio-started; sync" 2>/dev/null || rm -f "$D/audio-started"
++# Wait for systemd to accept the timer before returning success. The marker
++# must also be cleared if the transient timer could not be started.
++systemd-run --quiet --unit=tb330fu-audio-guard-clear --on-active=120 \
++    /bin/sh -c "rm -f $D/audio-started && sync" || { rm -f "$D/audio-started" && sync || exit 1; }
+ exit 0
+diff --git a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
+index 68acc9c..93d29d6 100755
+--- a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
++++ b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
+@@ -10,14 +10,24 @@
+ M=/usr/lib/tb330fu/modules
+ D=/var/lib/tb330fu
+ K() { echo "TB330FU GPU: $*" > /dev/kmsg; }
++config=/etc/default/tb330xu
++read_default() {
++    awk -v key="$1=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
++        END { if (n != 1) exit 1; print value }' "$config"
++}
++TB_DRM_MODE=$(read_default TB_DRM_MODE) || { K "missing or duplicate TB_DRM_MODE"; exit 1; }
++case "$TB_DRM_MODE" in
++    simpledrm|mdrm) ;;
++    *) K "unknown DRM mode"; exit 1 ;;
++esac
+ mkdir -p "$D"
+-if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 0; fi
++if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 1; fi
+ if [ -e "$D/gpu-started" ]; then
+     K "the previous boot did not stay up for 2 minutes after the GPU bring-up (marker $D/gpu-started): skipping it this time"
+-    rm -f "$D/gpu-started"; sync; exit 0
++    rm -f "$D/gpu-started"; sync; exit 1
+ fi
+ : > "$D/gpu-started"; sync
+-if [ ! -e /sys/module/simpledrm/parameters/drm_name ]; then
++if [ "$TB_DRM_MODE" = simpledrm ] && [ ! -e /sys/module/simpledrm/parameters/drm_name ]; then
+     K "replacing simpledrm by $M/simpledrm.ko"
+     rmmod simpledrm 2>/dev/null
+     # without any display driver the desktop cannot start: if the new module is refused, fall back to the last version known to work on this device
+@@ -33,8 +43,13 @@ fi
+ i=0
+ while [ ! -c /dev/dri/renderD128 ] && [ "$i" -lt 400 ]; do i=$((i + 1)); sleep 0.1; done
+ if [ ! -c /dev/dri/renderD128 ]; then K "no render node after 40 s, staying with software rendering"; rm -f "$D/gpu-started"; exit 1; fi
+-echo mediatek > /sys/module/simpledrm/parameters/drm_name
+-echo 1 > /sys/module/simpledrm/parameters/gpu_sync
+-K "GPU ready: Panfrost render node present, display driver name '$(cat /sys/module/simpledrm/parameters/drm_name)', gpu_sync=$(cat /sys/module/simpledrm/parameters/gpu_sync)"
++if [ "$TB_DRM_MODE" = mdrm ]; then
++    [ -d /sys/module/mediatek_drm ] || { K "native MediaTek DRM missing"; exit 1; }
++    K "GPU ready: Panfrost render node present, native MediaTek DRM"
++else
++    echo mediatek > /sys/module/simpledrm/parameters/drm_name || exit 1
++    echo 1 > /sys/module/simpledrm/parameters/gpu_sync || exit 1
++    K "GPU ready: Panfrost render node present, display driver name '$(cat /sys/module/simpledrm/parameters/drm_name)', gpu_sync=$(cat /sys/module/simpledrm/parameters/gpu_sync)"
++fi
+ ( sleep 120; rm -f "$D/gpu-started"; sync; K "GPU bring-up marker removed after 2 minutes" ) &
+ exit 0
+diff --git a/rootfs/overlay/usr/local/sbin/tb330fu-keysd b/rootfs/overlay/usr/local/sbin/tb330fu-keysd
+index f5222fe..f427768 100755
+--- a/rootfs/overlay/usr/local/sbin/tb330fu-keysd
++++ b/rootfs/overlay/usr/local/sbin/tb330fu-keysd
+@@ -16,7 +16,8 @@ Without a GNOME session the daemon does nothing (logind's default then applies:
+ Holding the key for ~10 s is handled by the PMIC itself (hard power off), independent of this daemon.
+ """
+ import os
+-import pwd
++from pathlib import Path
++import re
+ import select
+ import struct
+ import subprocess
+@@ -26,14 +27,27 @@ import time
+ KEY_POWER = 116
+ LONG_PRESS_S = 0.8
+ DEBOUNCE_S = 0.15
+-USER = "ubuntu"
+-BL = "/sys/class/backlight/tb330fu_bl/bl_power"
+ FMT = "llHHi"
+ SZ = struct.calcsize(FMT)
+ 
+-UID = pwd.getpwnam(USER).pw_uid
+-RUN = "/run/user/%d" % UID
+-ENV = ["XDG_RUNTIME_DIR=" + RUN, "DBUS_SESSION_BUS_ADDRESS=unix:path=%s/bus" % RUN, "WAYLAND_DISPLAY=wayland-0", "GTK_A11Y=none", "LANG=zh_CN.UTF-8"]
++config = Path("/etc/default/tb330xu").read_text().splitlines()
++users = [line.partition("=")[2] for line in config if line.startswith("TB_USER=")]
++if len(users) != 1 or not re.fullmatch(r"[a-z_][a-z0-9_-]*", users[0]):
++    sys.exit("invalid TB_USER in /etc/default/tb330xu")
++USER = users[0]
++account = subprocess.check_output(["getent", "passwd", USER], text=True).rstrip("\n").split(":")
++if (len(account) != 7 or account[0] != USER or not re.fullmatch("[1-9][0-9]*", account[2])
++        or not re.fullmatch(r"/home/[a-zA-Z0-9_-][a-zA-Z0-9._-]*", account[5])
++        or not os.path.isdir(account[5])):
++    sys.exit("invalid desktop account for " + USER)
++UID, HOME = account[2], account[5]
++RUN = "/run/user/" + UID
++ENV = ["HOME=" + HOME, "XDG_RUNTIME_DIR=" + RUN, "DBUS_SESSION_BUS_ADDRESS=unix:path=%s/bus" % RUN,
++       "WAYLAND_DISPLAY=wayland-0", "GTK_A11Y=none"]
++modes = [line.partition("=")[2] for line in config if line.startswith("TB_DRM_MODE=")]
++if len(modes) != 1 or modes[0] not in ("simpledrm", "mdrm"):
++    sys.exit("missing, duplicate or invalid TB_DRM_MODE in /etc/default/tb330xu")
++backlights = ("lcd-backlight", "tb330fu_bl") if modes[0] == "mdrm" else ("tb330fu_bl", "lcd-backlight")
+ MUTTER = ["busctl", "--user", None, "org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig", "org.gnome.Mutter.DisplayConfig"]
+ 
+ 
+@@ -56,15 +70,17 @@ def mutter(verb, *rest):
+ 
+ 
+ def bl_power():
+-    try:
+-        with open(BL) as f:
+-            return f.read().strip()
+-    except OSError:
+-        return None
++    for name in backlights:
++        node = Path("/sys/class/backlight") / name / "bl_power"
++        try:
++            return node, node.read_text().strip()
++        except OSError:
++            continue
++    return None, None
+ 
+ 
+ def screen_is_off():
+-    p = bl_power()
++    _, p = bl_power()
+     if p is not None:
+         return p != "0"
+     r = mutter("get-property", "PowerSaveMode")
+@@ -78,14 +94,14 @@ def set_screen(on):
+     if r.returncode != 0:
+         log("PowerSaveMode failed:", r.stderr.strip())
+     time.sleep(0.5)
+-    p = bl_power()
++    node, p = bl_power()
+     if p is not None:
+         if on and p != "0":
+             log("backlight did not come back with the CRTC, forcing it")
+-            open(BL, "w").write("0")
++            node.write_text("0")
+         elif not on and p == "0":
+             log("backlight stayed on after PowerSaveMode=3, forcing it off")
+-            open(BL, "w").write("4")
++            node.write_text("4")
+     log("screen", "on" if on else "off")
+ 
+ 
+diff --git a/rootfs/overlay/usr/local/sbin/tb330fu-touchd b/rootfs/overlay/usr/local/sbin/tb330fu-touchd
+index e64754c..cc71a77 100755
+--- a/rootfs/overlay/usr/local/sbin/tb330fu-touchd
++++ b/rootfs/overlay/usr/local/sbin/tb330fu-touchd
+@@ -9,12 +9,13 @@ This daemon waits for the GNOME session, grabs the Himax event device (EVIOCGRAB
+ (slots, tracking id, position, BTN_TOUCH only).  A touchscreen that appears after mutter started is mapped to the built-in monitor, with the panel
+ orientation applied (verified with synthetic taps).  Restarted together with tb330fu-gnome.service (PartOf=).
+ 
+-Screen off: while the backlight is off (/sys/class/backlight/tb330fu_bl/bl_power != 0, set by simpledrm when the CRTC is disabled) touches are dropped, like on
++Screen off: while the backlight is off (bl_power != 0 on the active display) touches are dropped, like on
+ any tablet. Fingers that are down when the screen goes off are released on the virtual device; a finger that is still down when the screen comes back is
+ ignored until it is lifted, so the desktop never sees a half-finished touch.
+ """
+ import fcntl
+ import os
++from pathlib import Path
+ import re
+ import select
+ import struct
+@@ -30,7 +31,24 @@ UI_DEV_SETUP, UI_ABS_SETUP, UI_DEV_CREATE, UI_DEV_DESTROY = 0x405c5503, 0x401c55
+ EVIOCGRAB = 0x40044590
+ FMT = "llHHi"
+ SZ = struct.calcsize(FMT)
+-BL_POWER = "/sys/class/backlight/tb330fu_bl/bl_power"
++BACKLIGHT = Path("/sys/class/backlight")
++DEFAULTS = Path("/etc/default/tb330xu")
++
++
++def backlight_order(defaults=DEFAULTS):
++    try:
++        config = Path(defaults).read_text().splitlines()
++    except OSError as exc:
++        sys.exit(f"cannot read {defaults}: {exc}")
++    modes = [line.partition("=")[2] for line in config if line.startswith("TB_DRM_MODE=")]
++    if len(modes) != 1 or modes[0] not in ("simpledrm", "mdrm"):
++        sys.exit(f"missing, duplicate or invalid TB_DRM_MODE in {defaults}")
++    if modes[0] == "mdrm":
++        return ("lcd-backlight", "tb330fu_bl")
++    return ("tb330fu_bl", "lcd-backlight")
++
++
++BACKLIGHT_NAMES = backlight_order()
+ 
+ 
+ def log(*a):
+@@ -55,11 +73,14 @@ def find_himax():
+ 
+ 
+ def screen_is_off():
+-    try:
+-        with open(BL_POWER) as f:
+-            return f.read().strip() not in ("0", "")
+-    except OSError:
+-        return False  # no backlight driver: never block the touchscreen
++    for name in BACKLIGHT_NAMES:
++        try:
++            power = (BACKLIGHT / name / "bl_power").read_text().strip()
++            if power:
++                return power != "0"
++        except OSError:
++            continue
++    return False  # no backlight driver: never block the touchscreen
+ 
+ 
+ # 1. the GNOME session must be up first (a touchscreen present before mutter started is never handed to its input mapper)
+@@ -128,7 +149,7 @@ def release_all():
+ 
+ try:
+     while True:
+-        ready, _, _ = select.select([src], [], [], 0.25)
++        ready, _, _ = select.select([src], [], [], 3.0 if paused else 0.25)
+         now = time.monotonic()
+         if now - last_poll >= 0.1:
+             last_poll = now
+diff --git a/scripts/build-busybox.sh b/scripts/build-busybox.sh
+index 098d724..19c1553 100755
+--- a/scripts/build-busybox.sh
++++ b/scripts/build-busybox.sh
+@@ -1,13 +1,25 @@
+ #!/bin/bash
+-# Build the static aarch64 BusyBox that stage1 runs in the initramfs (BusyBox 1_36_stable, defconfig + CONFIG_STATIC, without tc).
++# Build the static aarch64 BusyBox that stage1 runs in the initramfs (BusyBox 1.36.1, defconfig + CONFIG_STATIC, without tc).
+ # Output: $TB_BUSYBOX (default $TB_WORK/busybox/busybox)
+ set -euo pipefail
+ . "$(dirname "$0")/lib/common.sh"
+-need git make aarch64-linux-gnu-gcc
+-src=$TB_WORK/busybox/src; build=$TB_WORK/busybox/build
+-mkdir -p "$TB_WORK/busybox" "$build"
+-[ -d "$src/.git" ] || git ${TB_PROXY:+-c http.proxy="$TB_PROXY"} clone --depth=1 --branch 1_36_stable https://github.com/mirror/busybox.git "$src"
+-git -C "$src" rev-parse HEAD
++need curl tar sha256sum make aarch64-linux-gnu-gcc
++mkdir -p "$TB_WORK/busybox"
++archive=$TB_WORK/busybox/busybox-1.36.1.tar.bz2
++digest=b8cc24c9574d809e7279c3be349795c5d5ceb6fdf19ca709f80cde50e47de314
++stage=$(mktemp -d "$TB_WORK/busybox/build.XXXXXXXX")
++trap 'rm -rf -- "$stage"' EXIT
++if [[ ! -f $archive ]]; then
++    curl ${TB_PROXY:+--proxy "$TB_PROXY"} --fail --location --retry 3 -o "$stage/source" \
++        https://busybox.net/downloads/busybox-1.36.1.tar.bz2
++    printf '%s  %s\n' "$digest" "$stage/source" | sha256sum -c -
++    mv "$stage/source" "$archive"
++fi
++printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
++src=$stage/src
++build=$stage/build
++mkdir -p "$src" "$build"
++tar -xjf "$archive" -C "$src" --strip-components=1
+ cd "$src"
+ make O="$build" defconfig
+ sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' "$build/.config"
+@@ -15,6 +27,6 @@ sed -i 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' "$build/.config"
+ sed -i 's/CONFIG_TC=y/# CONFIG_TC is not set/' "$build/.config"
+ make -j"$(nproc)" O="$build" CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 busybox
+ file "$build/busybox"
+-for app in sh insmod mount mknod blkid readlink sed switch_root mdev; do qemu-aarch64 "$build/busybox" --list | grep -qx "$app" || die "applet missing: $app"; done
++for app in sh insmod mount mknod blkid readlink sed switch_root mdev; do qemu-aarch64 "$build/busybox" --list | grep -x "$app" >/dev/null || die "applet missing: $app"; done
+ cp "$build/busybox" "${TB_BUSYBOX:-$TB_WORK/busybox/busybox}"
+ sha256sum "${TB_BUSYBOX:-$TB_WORK/busybox/busybox}"
+diff --git a/scripts/kernel/fetch-toolchain.sh b/scripts/kernel/fetch-toolchain.sh
+index 39ae08a..9b83eb2 100755
+--- a/scripts/kernel/fetch-toolchain.sh
++++ b/scripts/kernel/fetch-toolchain.sh
+@@ -2,15 +2,50 @@
+ # Download the Android clang toolchain the vendor kernel was built with (clang r510928, "clang version 18.0.0") into $TB_CLANG/..
+ set -euo pipefail
+ . "$(dirname "$0")/../lib/common.sh"
+-need curl tar
++need curl python3 tar diff
++commit=921f6da692b1ffc96a0daa7e741373f0089d40b0
++expected=b4ee8fcc03e4aff10cdb31c11491ad38bd4398a715ab46924067e2f81f2c8990
++url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/$commit/clang-r510928.tar.gz"
+ dest=$(dirname "$TB_CLANG")
+-mkdir -p "$dest"
+-tgz=$dest/clang-r510928.tar.gz
+-url=https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/android15-release/clang-r510928.tar.gz
+-if [ ! -x "$TB_CLANG/clang" ]; then
+-    [ -f "$tgz" ] || curl ${TB_PROXY:+--proxy "$TB_PROXY"} --fail --location --retry 2 --retry-all-errors --connect-timeout 10 --max-time 900 -o "$tgz.part" "$url"
+-    [ -f "$tgz.part" ] && mv "$tgz.part" "$tgz"
+-    mkdir -p "$dest/clang-r510928"
+-    tar -xf "$tgz" -C "$dest/clang-r510928"
++parent=$(dirname "$dest")
++mkdir -p "$parent"
++archive="$parent/clang-r510928-$commit.tar.gz"
++stage=$(mktemp -d "$parent/.clang.XXXXXXXX")
++trap 'rm -rf -- "$stage"' EXIT
++if [[ -f $archive ]]; then
++    cp --reflink=auto "$archive" "$stage/source"
++else
++    curl ${TB_PROXY:+--proxy "$TB_PROXY"} --fail --location --retry 2 --retry-all-errors \
++        --connect-timeout 10 --max-time 900 -o "$stage/source" "$url"
+ fi
+-"$TB_CLANG/clang" --version | head -1
++actual=$(python3 -I - "$stage/source" <<'PY'
++# Gitiles regenerates timestamps for each request. Bind every member's name,
++# type, mode, size, link target and contents, independently of those timestamps.
++import hashlib, json, sys, tarfile
++
++digest = hashlib.sha256()
++with tarfile.open(sys.argv[1], mode="r:gz") as archive:
++    for entry in archive:
++        if not (entry.isfile() or entry.isdir() or entry.issym()):
++            raise SystemExit(f"unexpected archive member: {entry.name}")
++        metadata = [entry.name, entry.type.decode(), entry.mode, entry.size, entry.linkname]
++        digest.update(json.dumps(metadata, separators=(",", ":")).encode() + b"\n")
++        if entry.isfile():
++            with archive.extractfile(entry) as stream:
++                while data := stream.read(1024 * 1024):
++                    digest.update(data)
++print(digest.hexdigest())
++PY
++)
++[[ $actual == "$expected" ]] || die "clang-r510928 tree SHA-256 mismatch: $actual"
++echo "PASS clang-r510928 tree SHA-256 $actual"
++mkdir "$stage/tree"
++tar --no-same-owner -xzf "$stage/source" -C "$stage/tree"
++[[ -x "$stage/tree/bin/clang" ]] || die "missing bin/clang in clang-r510928"
++if [[ -e $dest ]]; then
++    diff -qr --no-dereference "$stage/tree" "$dest" || die "installed clang differs from pinned archive"
++else
++    mv -- "$stage/tree" "$dest"
++fi
++[[ -f $archive ]] || mv "$stage/source" "$archive"
++"$TB_CLANG/clang" --version
+diff --git a/scripts/verify/loadsim.py b/scripts/verify/loadsim.py
+index 1d0f641..d766c57 100755
+--- a/scripts/verify/loadsim.py
++++ b/scripts/verify/loadsim.py
+@@ -2,7 +2,7 @@
+ """Read-only simulation of the kernel's module loader for a whole load sequence (what `insmod` would check, in order).
+ 
+ For every module in the sequence, in order:
+-  * vermagic must equal the gda kernel's
++  * check vermagic flags and the known kernel releases with CONFIG_MODVERSIONS
+   * every import in __versions must be exported either by the gda kernel (boot-debug-exports.json, CRC compared; GPL-only
+     symbols need a GPL-compatible license) or by a module loaded EARLIER in the sequence (CRC compared)
+   * the GKI protected-export list must not be touched (unsigned modules)
+@@ -14,15 +14,20 @@ usage: loadsim.py <sequence-file> [<dir-with-ko>...]
+ """
+ import json
+ import os
+-import struct
+ import sys
+ 
+-from elftools.elf.elffile import ELFFile
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from module_abi import info
+ 
+ EXPORTS = os.environ.get("TB_EXPORTS") or os.path.join(os.environ.get("TB_KDATA", os.path.expanduser("~/tb330fu-work/kernel/data")), "boot-debug", "exports.json")
+ PROT = os.environ.get("TB_PROTECTED") or os.path.join(os.environ.get("TB_KSRC", os.path.expanduser("~/tb330fu-work/kernel/common")), "android", "abi_gki_protected_exports_aarch64")
+ GDA = "6.6.30-android15-8-gda510ce0fdcf-4k SMP preempt mod_unload modversions aarch64"
+ 
++# The stock system_dlkm was built for the paired production image. Linux
++# kernel/module/version.c:same_magic ignores the release prefix only for
++# versioned modules. Keep both releases pinned and always check their CRCs.
++G94 = "6.6.30-android15-8-g94c1a24cabd5-ab12293704-4k SMP preempt mod_unload modversions aarch64"
++
+ seqfile, dirs = sys.argv[1], sys.argv[2:]
+ kern = json.load(open(EXPORTS))
+ prot = set(l.strip() for l in open(PROT) if l.strip() and not l.startswith("#"))
+@@ -37,33 +42,10 @@ def find(name):
+     return None
+ 
+ 
+-def info(path):
+-    e = ELFFile(open(path, "rb"))
+-    mi = [x.decode("latin1") for x in e.get_section_by_name(".modinfo").data().split(b"\0") if x]
+-    vm = [x[9:] for x in mi if x.startswith("vermagic=")]
+-    lic = [x[8:] for x in mi if x.startswith("license=")]
+-    # imports with CRC
+-    s = e.get_section_by_name("__versions")
+-    imp = {}
+-    if s is not None:
+-        d = s.data()
+-        for i in range(0, len(d), 64):
+-            crc, = struct.unpack_from("<Q", d, i)
+-            n = d[i + 8:i + 64].split(b"\0")[0].decode()
+-            if n:
+-                imp[n] = crc & 0xffffffff
+-    # undefined symbols (to catch imports without a CRC entry)
+-    und = set(sy.name for sy in e.get_section_by_name(".symtab").iter_symbols() if sy["st_shndx"] == "SHN_UNDEF" and sy.name)
+-    # exports and their CRCs; GPL-only ones live in __kcrctab_gpl
+-    ex = {}
+-    for sy in e.get_section_by_name(".symtab").iter_symbols():
+-        if sy.name.startswith("__crc_") and isinstance(sy["st_shndx"], int):
+-            sec = e.get_section(sy["st_shndx"])
+-            ex[sy.name[6:]] = (struct.unpack_from("<I", sec.data(), sy["st_value"])[0], "gpl" in sec.name)
+-    return (vm[0] if vm else None), (lic[0] if lic else ""), imp, und, ex
+-
+-
+ provided = {}          # symbol -> (crc, gpl_only, module)
++if not seq or not kern:
++    sys.exit("empty module sequence or kernel exports")
++loaded = set()
+ problems = 0
+ for idx, name in enumerate(seq):
+     p = find(name)
+@@ -73,13 +55,16 @@ for idx, name in enumerate(seq):
+         continue
+     vm, lic, imp, und, ex = info(p)
+     errs = []
+-    if vm != GDA:
++    base = os.path.basename(name).replace("-", "_")
++    if base in loaded:
++        errs.append("duplicate module %s" % base)
++    loaded.add(base)
++    if "module_layout" not in imp:
++        errs.append("missing module_layout CRC")
++    if vm not in (GDA, G94):
+         errs.append("vermagic %r" % vm)
+-    for sym in sorted(und):
+-        if sym not in imp and sym not in ("module_layout",):
+-            # symbols resolved without modversions CRC (rare: e.g. __this_module, or declared with no version) - only report if neither side knows it
+-            if sym not in kern and sym not in provided and not sym.startswith("__this_module"):
+-                errs.append("undefined %s (no CRC entry, not exported anywhere)" % sym)
++    for sym in sorted(und - imp.keys()):
++        errs.append("undefined %s without an import CRC" % sym)
+     for sym, crc in sorted(imp.items()):
+         if sym in provided:
+             pc, pg, pm = provided[sym]
+@@ -98,7 +83,11 @@ for idx, name in enumerate(seq):
+         else:
+             errs.append("unknown symbol %s (not in the kernel, not exported by an earlier module)" % sym)
+     for sym, (crc, g) in ex.items():
+-        provided.setdefault(sym, (crc, g, name))
++        if sym in kern or sym in provided:
++            source = "kernel" if sym in kern else provided[sym][2]
++            errs.append("duplicate export %s also provided by %s" % (sym, source))
++        else:
++            provided[sym] = (crc, g, name)
+     if errs:
+         problems += 1
+         print("FAIL  [%2d] %-34s %s" % (idx, name, "; ".join(errs[:4]) + (" ... (+%d more)" % (len(errs) - 4) if len(errs) > 4 else "")))
+diff --git a/scripts/verify/module_abi.py b/scripts/verify/module_abi.py
+new file mode 100644
+index 0000000..2e87446
+--- /dev/null
++++ b/scripts/verify/module_abi.py
+@@ -0,0 +1,50 @@
++"""Read a Linux 6.6 arm64 module's import and export CRC tables without loading it."""
++import struct
++from functools import cache
++
++from elftools.elf.elffile import ELFFile
++
++
++@cache
++def info(path):
++    with open(path, "rb") as stream:
++        elf = ELFFile(stream)
++        if elf["e_machine"] != "EM_AARCH64" or elf["e_type"] != "ET_REL":
++            raise ValueError(f"{path}: expected an arm64 module")
++        attrs = {}
++        for item in elf.get_section_by_name(".modinfo").data().decode("latin1").split("\0"):
++            key, _, value = item.partition("=")
++            attrs.setdefault(key, value)
++
++        imports = {}
++        versions = elf.get_section_by_name("__versions")
++        if versions is None or versions.data_size % 64:
++            raise ValueError(f"{path}: missing or malformed __versions")
++        for crc, field in struct.iter_unpack("<Q56s", versions.data()):
++            name = field.partition(b"\0")[0].decode()
++            if not name or name in imports:
++                raise ValueError(f"{path}: empty or duplicate import {name}")
++            imports[name] = crc & 0xffffffff
++
++        undefined = set()
++        exports = {}
++        sections = {}
++        for symbol in elf.get_section_by_name(".symtab").iter_symbols():
++            name, index = symbol.name, symbol["st_shndx"]
++            # Linux allows unresolved optional weak references (e.g. clkbuf).
++            # Any supplied version for such a symbol is still checked.
++            if index == "SHN_UNDEF" and name and symbol["st_info"]["bind"] != "STB_WEAK":
++                undefined.add(name)
++            elif name.startswith("__crc_") and isinstance(index, int):
++                if index not in sections:
++                    section = elf.get_section(index)
++                    sections[index] = (section.data(), section.name.endswith("_gpl"))
++                data, restricted = sections[index]
++                if name[6:] in exports:
++                    raise ValueError(f"{path}: duplicate export {name[6:]}")
++                exports[name[6:]] = (struct.unpack_from("<I", data, symbol["st_value"])[0], restricted)
++        # Each arm64 PREL32 kernel_symbol is made of three 32-bit offsets.
++        size = sum(s.data_size for s in elf.iter_sections() if s.name in ("__ksymtab", "__ksymtab_gpl"))
++        if size != 12 * len(exports):
++            raise ValueError(f"{path}: export table and export CRC count differ")
++        return attrs.get("vermagic"), attrs.get("license", ""), imports, undefined, exports
+diff --git a/scripts/verify/stage-xu.py b/scripts/verify/stage-xu.py
+new file mode 100644
+index 0000000..ea617a7
+--- /dev/null
++++ b/scripts/verify/stage-xu.py
+@@ -0,0 +1,145 @@
++#!/usr/bin/env python3
++"""Stage stock module dependencies and record the exact order for loadsim."""
++import filecmp
++import json
++import os
++from pathlib import Path
++import re
++import shutil
++import sys
++
++sys.path.insert(0, str(Path(__file__).resolve().parent))
++from module_abi import info
++
++stock, stage, audio = map(Path, sys.argv[1:])
++target = os.environ["TB_KREL_TARGET"]
++root = Path(os.environ["TB_ROOTFS_WORK"]) / "tree"
++boot = stock / "boot-debug"
++if f"Linux version {target} ".encode() not in (boot / "Image").read_bytes():
++    sys.exit(f"boot-debug kernel release does not match {target}")
++kernel = json.loads((boot / "exports.json").read_text())
++config = (boot / "config").read_text().splitlines()
++if "CONFIG_MODVERSIONS=y" not in config or "CONFIG_SWAP=y" not in config:
++    sys.exit("boot-debug lacks CONFIG_MODVERSIONS or CONFIG_SWAP")
++
++zram = []
++for option, module in (("ZSTD_COMPRESS", "zstd_compress"), ("CRYPTO_ZSTD", "zstd"),
++                       ("ZSMALLOC", "zsmalloc"), ("ZRAM", "zram")):
++    if f"CONFIG_{option}=m" in config:
++        zram.append(module)
++    elif f"CONFIG_{option}=y" not in config:
++        sys.exit(f"boot-debug lacks CONFIG_{option}")
++(stock / "zram-builtin").write_text("1\n" if "CONFIG_ZRAM=y" in config else "0\n")
++
++# Record the order in stage1, without resolving or reordering early imports.
++# Only native and extra may rely on the underlying platform fragment.
++mode = os.environ.get("TB_DRM_MODE", "simpledrm")
++if mode == "simpledrm":
++    groups = ("display", "intpol", "native", "extra")
++    display = ["tb330fu_ovl.ko", "tb330fu_con.ko", "tb330fu_fb.ko", "simpledrm.ko"]
++elif mode == "mdrm":
++    groups = ("native",)
++else:
++    sys.exit(f"invalid TB_DRM_MODE {mode!r}")
++
++early = []
++for kind in groups:
++    if kind == "intpol":
++        names = ["tb330fu_intpol.ko"]
++    else:
++        path = stage / ("modules.load." + kind)
++        if not path.is_file():
++            sys.exit(f"missing module list {path}")
++        names = [line for line in path.read_text().splitlines() if line and not line.startswith("#")]
++        if not names:
++            sys.exit(f"empty module list {path}")
++        if kind == "display" and names != display:
++            sys.exit(f"incomplete or out-of-order display modules in {path}")
++    for name in names:
++        if not re.fullmatch(r"[A-Za-z0-9_-]+\.ko", name):
++            sys.exit(f"invalid {kind} module {name!r}")
++        p = stage / name
++        if kind in ("native", "extra") and not p.is_file():
++            p = stock / "vr00/lib/modules" / name
++        if not p.is_file():
++            sys.exit(f"missing {kind} module {name}")
++        early.append(p)
++
++# A name present in two partitions must refer to the same bytes. The dependency
++# strings in .modinfo can name non-shipping variants, so use actual ELF exports.
++pool = stock / "all_modules"
++providers = {}
++for part in ("vr00", "system_dlkm", "vendor_dlkm"):
++    for src in sorted((stock / part).rglob("*.ko")):
++        p = pool / src.name
++        if not filecmp.cmp(p, src, shallow=False):
++            sys.exit(f"conflicting stock modules: {p} and {src}")
++        for symbol in info(p)[4]:
++            providers.setdefault(symbol, set()).add(p)
++
++sequence = []
++loaded = set()
++visiting = set()
++
++
++def resolve(p, order):
++    """Include each real provider once, before its consumer. Check CRCs in loadsim."""
++    if p.name in loaded:
++        return
++    if not p.is_file():
++        sys.exit(f"missing module {p}")
++    if p.name in visiting:
++        sys.exit(f"cyclic dependency at {p}")
++    visiting.add(p.name)
++    _, _, imports, undefined, _ = info(p)
++    for symbol in sorted((imports.keys() | undefined) - kernel.keys()):
++        candidates = providers.get(symbol, set())
++        if len(candidates) != 1:
++            sys.exit(f"{p}: expected one stock provider for {symbol}, got {sorted(candidates)}")
++        resolve(next(iter(candidates)), order)
++    visiting.remove(p.name)
++    loaded.add(p.name)
++    order.append(p)
++
++
++def stage_group(names, dest, in_image):
++    if len(names) != len(set(names)):
++        sys.exit(f"duplicate module in {names}")
++    order = []
++    for name in names:
++        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
++            sys.exit(f"invalid module name {name!r}")
++        resolve(pool / (name + ".ko"), order)
++    dest.mkdir(parents=True, exist_ok=True)
++    for p in order:
++        shutil.copyfile(p, dest / p.name)
++        sequence.append(root / in_image / p.name)
++    return [p.stem for p in order]
++
++
++# ZRAM is loaded independently by modprobe and must not rely on modem or audio.
++kpath = Path("usr/lib/modules") / target / "kernel"
++if zram:
++    stage_group(zram, stock / "zram" / kpath, kpath)
++
++# Resolve zram independently above, then put stage1 first for the loader.
++for p in early:
++    if p.name in loaded:
++        sys.exit(f"repeated module {p.name!r}")
++    loaded.add(p.name)
++sequence[:0] = early
++
++modem = """ccci_util_lib mt6577_auxadc ccci_auxadc rps_perf ccmni ccci_md_all
++ccci_ccif ccci_cldma clkbuf mtk_dramc MTK_INTERNAL_SPM dvfsrc-opp-mt6768
++mtk-dvfsrc mtk-dvfsrc-start""".split()
++sound = [line.strip() for line in (audio / "order.txt").read_text().splitlines()
++         if line.strip() and not line.lstrip().startswith("#")]
++if not sound or sound.index("mtk-btcvsd") >= sound.index("mt6768-mt6358"):
++    sys.exit("unsafe BTCVSD audio load order")
++for group, names, dest in (("modem", modem, stock / "modem"), ("audio", sound, audio)):
++    order = stage_group(names, dest, Path("usr/lib/tb330fu") / group)
++    if not order:
++        sys.exit(f"no {group} modules selected")
++    (dest / "order.txt").write_text("".join(name + "\n" for name in order))
++    print(f"{group}: staged {len(order)} modules with stock dependencies")
++(stock / "load-sequence.txt").write_text("".join(str(p) + "\n" for p in sequence))
+diff --git a/scripts/verify/test_stage_xu.py b/scripts/verify/test_stage_xu.py
+new file mode 100644
+index 0000000..33dde43
+--- /dev/null
++++ b/scripts/verify/test_stage_xu.py
+@@ -0,0 +1,68 @@
++"""Set TB_TEST_STOCK to the extracted XU tree and use the build's TB_KREL_TARGET and TB_PROTECTED."""
++import os
++from pathlib import Path
++import subprocess
++import sys
++from tempfile import TemporaryDirectory
++import unittest
++
++
++class StageOrder(unittest.TestCase):
++    def test_late_native_provider(self):
++        verify = Path(__file__).resolve().parent
++        stock = Path(os.environ["TB_TEST_STOCK"]).resolve()
++        platform = stock / "vr00/lib/modules"
++        with TemporaryDirectory() as tmp:
++            work = Path(tmp)
++            for name in ("vr00", "vendor_dlkm", "system_dlkm", "all_modules", "boot-debug"):
++                (work / name).symlink_to(stock / name)
++            stage = work / "stage"
++            stage.mkdir()
++            (work / "order.txt").write_text("mtk-btcvsd\nmt6768-mt6358\n")
++            (stage / "modules.load.native").write_text("mrdump.ko\n")
++            (stage / "modules.load.extra").write_text("phy-mtk-tphy.ko\n")
++            display = ["tb330fu_ovl.ko", "tb330fu_con.ko", "tb330fu_fb.ko", "simpledrm.ko"]
++            (stage / "modules.load.display").write_text("".join(m + "\n" for m in display))
++            # Exercise the real monitor_hang imports against mrdump's symbols.
++            early = display + ["tb330fu_intpol.ko"]
++            modules = ["monitor_hang.ko", "sec.ko", "emiisu.ko", "perf_helper.ko", "pwm-mtk-disp.ko"]
++            for role, module in zip(early, modules):
++                (stage / role).symlink_to(platform / module)
++
++            env = dict(os.environ, TB_ROOTFS_WORK=tmp, TB_DRM_MODE="simpledrm",
++                       TB_EXPORTS=str(stock / "boot-debug/exports.json"))
++            cmd = [sys.executable, verify / "stage-xu.py", work, stage, work]
++            subprocess.run(cmd, env=env, check=True)
++            ordered = [Path(p) for p in (work / "load-sequence.txt").read_text().splitlines()]
++            boot = [p for p in ordered if p.parent in (stage, work / "vr00/lib/modules")]
++
++            def simulate(paths):
++                seq = work / "boot.txt"
++                seq.write_text("".join(str(p) + "\n" for p in paths))
++                return subprocess.run([sys.executable, verify / "loadsim.py", seq, platform],
++                                      env=env, capture_output=True, text=True)
++
++            result = simulate(boot)
++            self.assertEqual(result.returncode, 1, result.stdout)
++            self.assertIn("unknown symbol mrdump_", result.stdout)
++            self.assertEqual([p.name for p in boot], early + ["mrdump.ko", "phy-mtk-tphy.ko"])
++            provider = work / "vr00/lib/modules/mrdump.ko"
++            control = simulate([provider] + [p for p in boot if p != provider])
++            self.assertEqual(control.returncode, 0, control.stdout + control.stderr)
++
++            def reject(name):
++                failure = subprocess.run(cmd, env=env, capture_output=True, text=True)
++                self.assertEqual(failure.returncode, 1, failure.stderr)
++                self.assertIn(name, failure.stderr)
++
++            for name in [*early, "modules.load.display"]:
++                path = stage / name
++                path.rename(stage / "removed")
++                reject(name)
++                (stage / "removed").rename(path)
++            (stage / "modules.load.display").write_text("simpledrm.ko\n")
++            reject("modules.load.display")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/vendor-boot/stage1.sh b/vendor-boot/stage1.sh
+index cfc2b8f..eab77bb 100755
+--- a/vendor-boot/stage1.sh
++++ b/vendor-boot/stage1.sh
+@@ -428,10 +428,71 @@ select_root() {
+                 continue
+             fi
+             _sr_meta="$(bb blkid -p "$DEV_ROOT/$_sr_name" 2>/dev/null || true)"
+-            _sr_label="$(printf '%s\n' "$_sr_meta" | bb sed -n 's/.*LABEL="\([^"]*\)".*/\1/p')"
+-            [ "$_sr_label" = "$_sr_wanted" ] || continue
+-            _sr_uuid="$(printf '%s\n' "$_sr_meta" | bb sed -n 's/.*UUID="\([^"]*\)".*/\1/p')"
+-            _sr_type="$(printf '%s\n' "$_sr_meta" | bb sed -n 's/.*TYPE="\([^"]*\)".*/\1/p')"
++            [ -n "$_sr_meta" ] || continue
++            _sr_label=
++            _sr_uuid=
++            _sr_type=
++            _sr_bad=0
++            _sr_label_n=0
++            _sr_uuid_n=0
++            _sr_type_n=0
++            case "$_sr_meta" in
++                "$DEV_ROOT/$_sr_name: "*) _sr_rest="${_sr_meta#"$DEV_ROOT/$_sr_name: "}" ;;
++                *) _sr_bad=1; _sr_rest= ;;
++            esac
++            case "$_sr_rest" in
++                ""|*"
++"*|*"	"*|*"\\"*|" "*|*" "|*"  "*) _sr_bad=1 ;;
++            esac
++            while [ "$_sr_bad" -eq 0 ] && [ -n "$_sr_rest" ]; do
++                case "$_sr_rest" in
++                    *" "*) _sr_tok="${_sr_rest%% *}"; _sr_rest="${_sr_rest#* }" ;;
++                    *) _sr_tok="$_sr_rest"; _sr_rest= ;;
++                esac
++                case "$_sr_tok" in
++                    *=*)
++                        _sr_k="${_sr_tok%%=*}"
++                        _sr_v="${_sr_tok#*=}"
++                        ;;
++                    *) _sr_bad=1; break ;;
++                esac
++                case "$_sr_k" in
++                    ""|*[!A-Z0-9_]*) _sr_bad=1; break ;;
++                esac
++                case "$_sr_v" in
++                    \"*\")
++                        _sr_v="${_sr_v#\"}"
++                        _sr_v="${_sr_v%\"}"
++                        ;;
++                    *) _sr_bad=1; break ;;
++                esac
++                case "$_sr_v" in
++                    ""|*[!A-Za-z0-9_.-]*) _sr_bad=1; break ;;
++                esac
++                case "$_sr_k" in
++                    LABEL)
++                        _sr_label_n=$((_sr_label_n + 1))
++                        _sr_label="$_sr_v"
++                        ;;
++                    UUID)
++                        _sr_uuid_n=$((_sr_uuid_n + 1))
++                        _sr_uuid="$_sr_v"
++                        ;;
++                    TYPE)
++                        _sr_type_n=$((_sr_type_n + 1))
++                        _sr_type="$_sr_v"
++                        ;;
++                    VERSION|FSBLOCKSIZE|BLOCK_SIZE|FSLASTBLOCK|FSSIZE|USAGE|SEC_TYPE) ;;
++                    *) _sr_bad=1; break ;;
++                esac
++            done
++            if [ "$_sr_bad" -ne 0 ] || [ "$_sr_label_n" -gt 1 ] || [ "$_sr_uuid_n" -gt 1 ] || [ "$_sr_type_n" -gt 1 ]; then
++                kmsg "$_sr_role candidate $_sr_name rejected: malformed blkid metadata"
++                continue
++            fi
++            if [ -z "$_sr_label" ] || [ "$_sr_label" != "$_sr_wanted" ]; then
++                continue
++            fi
+             if [ -n "$ROOT_UUID" ] && [ "$_sr_uuid" != "$ROOT_UUID" ]; then
+                 kmsg "$_sr_role label match $_sr_name rejected: UUID=${_sr_uuid:-missing}, expected $ROOT_UUID"
+                 continue
+@@ -553,6 +614,11 @@ stop_deadman() {
+ hold_pid1() {
+     reason="$1"
+     stop_deadman
++    if [ "${RELEASE_BOOT:-0}" = 1 ]; then
++        kmsg "$reason; release boot halted"
++        bb sync
++        while true; do bb sleep 60; done
++    fi
+     kmsg "$reason; PID 1 stays alive for ${HOLD_SECONDS}s, then forces a panic so this log survives in last_kmsg"
+     report_bindings "final"
+     bb sync 2>/dev/null || true
+@@ -935,8 +1001,8 @@ if [ "$CHARGER_BOOT" -eq 1 ]; then
+ fi
+ 
+ bb mkdir -p /newroot
+-kmsg "TB330FU EARLY: mounting Ubuntu root $ROOT_NODE rw"
+-if ! mount_selected_root rw; then
++kmsg "TB330FU EARLY: mounting Ubuntu root $ROOT_NODE rw,noatime"
++if ! mount_selected_root rw,noatime; then
+     hold_pid1 "ext4 root mount failed"
+ fi
+ kmsg "TB330FU EARLY: Ubuntu root mounted"

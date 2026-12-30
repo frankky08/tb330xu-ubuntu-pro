@@ -1,0 +1,27 @@
+# Local agent session & handoff state
+/.handoff/
+/AGENTS.md
+/CLAUDE.md
+
+# Build outputs, images & downloaded firmware/caches
+*.ext4
+*.img
+*.simg
+*.simg.*
+*.zst
+*.tar
+*.tar.gz
+*.sha256
+!/overlay-pro/usr/share/tb330xu/sarabun.sha256
+/build_work/
+/dist_*/
+/stock_*/
+
+# Python / editor / OS temporaries
+__pycache__/
+*.py[cod]
+*.log
+*.tmp
+*.bak
+*~
+.DS_Store

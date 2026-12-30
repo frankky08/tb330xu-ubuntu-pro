@@ -1,0 +1,8 @@
+# English (US), Thai (plain keyboard layout) and Thai (LibThai through IBus, with sequence checking). Super+Space switches.
+[org/gnome/desktop/input-sources]
+sources=[('xkb', 'us'), ('xkb', 'th'), ('ibus', 'libthai')]
+per-window=false
+
+[org/gnome/desktop/wm/keybindings]
+switch-input-source=['<Super>space', 'XF86Keyboard']
+switch-input-source-backward=['<Shift><Super>space', '<Shift>XF86Keyboard']

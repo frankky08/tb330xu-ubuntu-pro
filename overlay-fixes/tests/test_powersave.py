@@ -70,6 +70,77 @@ class PowerSaveTest(unittest.TestCase):
         self.assertEqual(record, {"baseline": 1710000, "last": 2000000})
         self.assertEqual(self.Limits(self.guard).saved["policy6"], record)
 
+        # A later release can equal our last request before the lower readback.
+        self.cap.write_text("2000000\n")
+        self.Limits(self.guard).apply(off=False)
+        self.assertEqual(int(self.cap.read_text()), 2000000)
+        self.assertEqual(writes, [2000000])
+
+    def test_external_cap_released_across_restart(self):
+        limits = self.Limits(self.guard)
+        self.cap.write_text("1710000\n")
+        limits.apply(off=False)
+        limits.apply(off=True)
+        self.assertEqual(int(self.cap.read_text()), 850000)
+        self.Limits(self.guard).apply(off=False)
+        self.assertEqual(int(self.cap.read_text()), 1710000)
+        self.cap.write_text("2000000\n")
+        limits = self.Limits(self.guard)
+        limits.apply(off=False)
+        self.assertEqual(int(self.cap.read_text()), 2000000)
+        limits.apply(off=True)
+        self.Limits(self.guard).apply(off=False)
+        self.assertEqual(int(self.cap.read_text()), 2000000)
+
+    def test_external_release_while_hot(self):
+        limits = self.Limits(self.guard)
+        self.cap.write_text("1710000\n")
+        limits.apply(off=False)
+        self.guard["battery_temp_c"] = lambda: 50
+        self.cap.write_text("2000000\n")
+        limits.apply(off=False)
+        self.assertEqual(int(self.cap.read_text()), 850000)
+        self.guard["battery_temp_c"] = lambda: 30
+        self.Limits(self.guard).apply(off=False)
+        self.assertEqual(int(self.cap.read_text()), 2000000)
+
+    def test_unknown_backlight_uses_thermal_limit_only(self):
+        limits = self.Limits(self.guard)
+        node = self.cap.parents[1] / "tb330fu_bl/bl_power"
+        node.unlink()
+        with self.assertLogs(level="INFO") as log:
+            limits.apply(off=None)
+            limits.apply(off=None)
+            self.assertEqual(int(self.cap.read_text()), 2000000)
+            self.guard["battery_temp_c"] = lambda: 50
+            limits.apply(off=None)
+            self.assertEqual(int(self.cap.read_text()), 850000)
+            self.guard["battery_temp_c"] = lambda: 30
+            node.write_text("4\n")
+            limits.apply(off=True)
+            self.assertEqual(int(self.cap.read_text()), 850000)
+            node.write_text("0\n")
+            limits.apply(off=False)
+            self.assertEqual(int(self.cap.read_text()), 2000000)
+        self.assertEqual(len(log.output), 3)
+        self.assertIn("backlight unknown", log.output[0])
+
+    def test_backlight_reappears_off_before_raise(self):
+        limits = self.Limits(self.guard)
+        node = self.cap.parents[1] / "tb330fu_bl/bl_power"
+        node.write_text("4\n")
+        limits.apply(off=None)
+        self.assertEqual(int(self.cap.read_text()), 850000)
+        node.write_text("")
+        limits.apply(off=None)
+        self.assertEqual(int(self.cap.read_text()), 2000000)
+
+    def test_unknown_backlight_and_temperature_do_not_raise(self):
+        (self.cap.parents[1] / "tb330fu_bl/bl_power").unlink()
+        self.guard["battery_temp_c"] = lambda: None
+        self.Limits(self.guard).apply(off=None)
+        self.assertEqual(int(self.cap.read_text()), 850000)
+
     def test_drm_mode_defaults(self):
         backlight_order = self.Limits.__init__.__globals__["backlight_order"]
         with tempfile.TemporaryDirectory() as tmp:

@@ -45,6 +45,19 @@ def backlight():
     return None
 
 
+def screen_off(value):
+    value = value.strip()
+    return value != "0" if value else None
+
+
+def confirmed_off():
+    node = backlight()
+    try:
+        return node is not None and screen_off(node.read_text()) is True
+    except OSError:
+        return False
+
+
 def load_baseline():
     try:
         data = json.loads(BASELINE.read_text())
@@ -84,6 +97,7 @@ class Limits:
     def __init__(self, guard):
         self.guard = guard
         self.level = len(guard["LEVELS"]) - 1
+        self.screen_state = ""
         self.saved = load_baseline()
         self.dirty = False
 
@@ -103,6 +117,11 @@ class Limits:
             logging.warning("%s: %s", BASELINE, exc)
 
     def apply(self, off):
+        state = "backlight unknown" if off is None else "screen off" if off else "screen on"
+        if state != self.screen_state:
+            logging.info("%s", state)
+            self.screen_state = state
+
         levels = self.guard["LEVELS"]
         temp = self.guard["battery_temp_c"]()
         if temp is not None:
@@ -122,19 +141,19 @@ class Limits:
                 current = int(cap.read_text())
                 record = self.saved.get(name, {})
                 baseline = record.get("baseline", current)
-                if current not in (record.get("last"), record.get("pending")):
-                    baseline = min(baseline, current)
+                # An external writer can lower *or release* its ceiling. A release
+                # after a lower readback may even match our previous request.
+                if current > baseline or current not in (record.get("last"), record.get("pending")):
+                    baseline = current
                 requested_max = min(baseline, ceiling or baseline)
                 if off:
                     requested_max = min(requested_max, int((policy / "cpuinfo_min_freq").read_text()))
                 if requested_max != current:
                     # A restart on either side of the sysfs write can see either value.
                     self.remember(name, baseline, current, requested_max)
-                    if requested_max > current:
-                        node = backlight()
-                        if not node or node.read_text().strip() != "0" or temp is None:
-                            self.remember(name, baseline, current)
-                            continue
+                    if requested_max > current and (temp is None or confirmed_off()):
+                        self.remember(name, baseline, current)
+                        continue
                     if int(cap.read_text()) != current:
                         self.remember(name, baseline, current)
                         continue
@@ -167,7 +186,7 @@ def watch(node, limits):
                 poll.register(changes, select.POLLIN)
             while backlight() == node:
                 power.seek(0)
-                off = power.read().strip() != "0"
+                off = screen_off(power.read())
                 limits.apply(off)
                 # sysfs_notify or a write wakes us immediately. Keep thermal polling
                 # within the original guard interval even on drivers without events.
@@ -189,6 +208,7 @@ def terminate(_signal, _frame):
 
 def main():
     global BACKLIGHT_NAMES
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     BACKLIGHT_NAMES = backlight_order()
     signal.signal(signal.SIGTERM, terminate)
     # The XU thermalguard unit aliases this daemon. Reuse FU thresholds and sensor.
@@ -199,9 +219,10 @@ def main():
             try:
                 watch(node, limits)
                 continue
-            except OSError as exc:
-                logging.warning("%s: %s", node, exc)
-        limits.apply(True)
+            except OSError:
+                # A disappearing or unreadable node is not evidence of a blank panel.
+                pass
+        limits.apply(None)
         time.sleep(5)
 
 

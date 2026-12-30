@@ -1,107 +1,54 @@
-# CHECKPOINT — TB330XU Ubuntu port (2026-12-30)
+# CHECKPOINT — TB330XU Ubuntu 24.04 Single-OS Pro (2026-12-30)
 
-**สถานะ:** แก้ครบในซอร์สและตรวจในเครื่องแล้ว · การแก้รอบสุดท้าย **ยังไม่มี Auditor อิสระรับรอง** (#25 ติด workspace credit หมด) · ยังไม่รัน CI / QEMU · ยังไม่ทดสอบ hardware · ไม่แนะนำให้ flash · ไม่ใช่ git repository
+**สถานะปัจจุบัน:**
+- เป็น Git repository ที่เชื่อมต่อกับ [`frankky08/tb330xu-ubuntu-pro`](https://github.com/frankky08/tb330xu-ubuntu-pro) (`main`)
+- Baseline `3fa809c` **ผ่าน GitHub Actions Build + Mandatory QEMU Pre-Flight Gate แล้ว** (Run `52700072881`, `TB330_QEMU_PASS`)
+- เสร็จสิ้น **Pre-Flash Tiger Team Audit (Phase 1 Read-Only ครบ 3 Tracks — 47 รายการ)** และดำเนินการแพตช์ **Phase 2 (`[MUST FIX BEFORE FLASH]` + Selected `[HIGH-ROI PERFORMANCE]`)** พร้อมตรวจ Local Verification Gate + GKI non-`devtmpfs` Runtime Sanity Check
+- **รอผู้ใช้อนุมัติ `git push origin main`** เพื่อรัน GitHub Actions + QEMU Gate บน commit ของ Phase 2 ก่อนนำไปทดสอบบนฮาร์ดแวร์ `TB330XU` จริง
 
 ## Timeline
 
 | Phase | งาน | ผล |
 |---|---|---|
-| 1 | Upstream audit (`22389c1`, `684d207`), static only | พบ CRITICAL 6, HIGH 8, MEDIUM 8, LOW 4 (รหัส `C/H/M/L`) |
-| 2 | Implementation: `overlay-fixes/`, `overlay-pro/`, patcher, CI, QEMU gate | ส่งเข้าตรวจ P3 |
-| 3 | Auditor #5 (รหัส `CRITICAL/HIGH/...`) | FAIL — 27 ข้อ |
-| 3 | Tester P3 (local) | PASS (ก่อนรอบแก้สุดท้าย) |
-| 3 | Auditor #8 / #11 | FAIL — #8 ปิด 8 เปิด 19; #11 ผ่าน `CRITICAL-06`, `HIGH-05` |
-| 3 | Fix #12 / #13 → Auditor #14 | PASS 35/35 — `CRITICAL-05`, `HIGH-07`, `HIGH-08` |
-| 3 | Auditor #20 | FAIL — ปิด 6 จาก 14; เปิด `CRITICAL-05`, `HIGH-05` อีกครั้ง |
-| 3 | Auditor #23 | FAIL — ผ่าน 4 จาก 10; พบ regression ใน `HIGH-10` |
-| 3 | แก้ 6 ข้อที่ค้าง + ตรวจ root/UID ใน `tb330xu-first-login` | ตรวจในเครื่องผ่าน (ดูหลักฐาน) |
-| 3 | Auditor #25 | **ไม่ได้ตรวจ** — workspace credit หมด |
-| 4 | `README.md`, `CHECKPOINT.md` (#26) | เอกสารเท่านั้น |
+| Upstream Audit & P2–P4 | Upstream static audit (`22389c1`, `684d207`), implementation (`overlay-fixes/`, `overlay-pro/`, CI, QEMU gate), closure rounds & docs (`3fa809c`) | Push ขึ้น `main` (`3fa809c`) |
+| CI + QEMU Gate (`3fa809c`) | GitHub Actions Run `52700072881` (`job 163097045701`): build `vendor_boot` (`simpledrm`), 8 GiB `rootfs`, Layer 1 ARM64 chroot + Layer 2 QEMU boot + release packaging | **PASS** (`TB330_QEMU_PASS`, 0 failed units) |
+| Pre-Flash Audit Phase 1 | Read-only 3-Track Tiger Team Audit บน `3fa809c` + QEMU serial log `688` บรรทัด + GKI `6.6.30-android15-8-gda510ce0fdcf-4k` non-`devtmpfs` VM simulation | พบ **47 รายการ** (`MUST FIX` 15, `HIGH-ROI PERF` 9, `DEFER/REJECT` 23) — `git status` สะอาด 100% |
+| Pre-Flash Patch Phase 2 | แพตช์ครบทุกข้อที่อนุมัติใน Track A (`Developer2`) + Track B (`Leader`), รีวิว `git diff` รายบรรทัด, รัน Local Verification Gate + GKI Kernel Runtime Sanity Check, รวมเป็น 1 local commit | **PASS (Local Gate)** — หยุดรอผู้ใช้อนุมัติก่อน `git push origin main` |
 
-## สถานะ 27 ข้อ (6 CRITICAL, 13 HIGH, 6 MEDIUM, 2 LOW)
+## รายการที่แก้ไขใน Pre-Flash Phase 2
 
-### Auditor ยืนยันปิด — 20 ข้อ
+### 1. Boot / GKI Non-`devtmpfs` / Lockout / Flash Safety (`[MUST FIX BEFORE FLASH]`)
+- **`T1-01` + `T1-07` (Boot image pairing & Release `MANIFEST.txt`):** แนบ `fetch-stock-xu.py` ในชุด `tb330xu-release`, บันทึก SHA-256 ของ `rootfs_tb330xu.simg` หลังแตกไฟล์รวมถึง SHA-256 ที่ pin ของ `stock_xu/boot-debug.img` (`501ace90...`, GKI `gda`) และ `stock_xu/vbmeta.img` (`33287032...`) ลงใน `MANIFEST.txt` และปรับ `README.md` ให้ใช้ `zstd -dk` พร้อมขั้นตอนแฟลช `boot_<slot>` + `vbmeta_<slot>` คู่กับ `vendor_boot_<slot>`
+- **`T1-02` (Active slot `a/b` & `fastboot -w` hazard):** เพิ่มขั้นตอนเช็ก `fastboot getvar current-slot` และคำเตือนห้ามรัน `fastboot -w` / `fastboot format userdata` ใน `README.md` & `MANIFEST.txt` พร้อมปรับสคริปต์ mount พาร์ทิชันใน `super` (`system_*`, `vendor_*`, `vendor_dlkm_*`) ให้อ่าน `androidboot.slot_suffix` แทนการล็อก `_a` ตายตัว (fallback เป็น `_a` อย่างปลอดภัย)
+- **`T2-01` (GKI non-`devtmpfs` PID 1 udev monitor):** เพิ่ม generator `/etc/systemd/system-generators/tb330xu-udev-control` (`0755`) สร้าง placeholder `/run/udev/control` ก่อน PID 1 ตรวจ `dev_is_devtmpfs()` แก้อาการบูตค้าง 90 วินาทีบน `dev-zram0.device` และทำให้ MicroSD automount (`tb330xu-sdcard@.service`) ทำงานบน GKI kernel จริง
+- **`T2-02` (GKI `/dev/zram0` block node before `swap.target`):** เพิ่ม `/etc/systemd/system/systemd-zram-setup@.service.d/10-tb330xu-node.conf` สร้าง `/dev/%i` จาก `/sys/block/%i/dev` ก่อน `systemd-makefs` โดยไม่ผูก `After=tb330fu-devd.service` (ไม่เกิด dependency cycle)
+- **`T2-03` + `T3-01` (GDM GPU fallback without lockout):** เปลี่ยน `gdm.service.d/10-panfrost.conf` จาก `Requires=tb330fu-gpu.service` เป็น `Wants=tb330fu-gpu.service` และให้ทางข้าม crash-guard (`no-gpu`, `gpu-started`, `renderD128` timeout) คืน `exit 0` เพื่อให้ GDM เปิดด้วย software rendering ได้โดยยังป้องกัน panic loop จากการโหลดโมดูลซ้ำ
+- **`T2-04` + `T2-05` + `T1-03` (Greeter & lid power/suspend lockout):** เพิ่มคีย์ `idle-delay=uint32 0`, `sleep-inactive-ac-type='nothing'`, `sleep-inactive-battery-type='nothing'`, `power-button-action='nothing'` ใน `/etc/gdm3/greeter.dconf-defaults` และเพิ่ม `/etc/systemd/logind.conf.d/20-tb330xu-pro.conf` (`HandleLidSwitch=lock`)
+- **`T2-06` + `T2-09` + `T2-10` + `T2-14` (SD FAT32 Thai UTF-8, `udevadm settle`, docs):** แยก `vfat)` พร้อม `,utf8` ใน `tb330xu-sd-ssd`, เติม `|| true` ให้ `udevadm settle --timeout=10` ใน `cmd_format()`, และระบุหมายเหตุ `NTFS` + คีย์บอร์ด `USB-C OTG` สำรองใน `README.md`
+- **`T1-04` + `T2-15` (Stylus & backlight ordering):** ปรับ `tb330xu-stylusd.service` และ `tb330xu-stylus-fix.service` เป็น `Before=gdm.service gdm3.service display-manager.service` + `Wants=tb330xu-stylusd.service` ใน `20-tb330xu-pro.conf` และย้ายการโหลด `tb330xu_backlight` ขึ้นก่อนโมดูลกล้อง/เซนเซอร์ใน `tb330xu-hw-extras.sh`
+- **`T1-05` + `T1-06` (`first-login` / `TB_SSH_PUBKEY` / `epiphany-browser` + GKI `bwrap`):** ยืนยัน `tb330xu-first-login.service` ทำงานร่วมกับ `Wants=tb330fu-gpu.service`, บันทึกวิธีฝัง `TB_SSH_PUBKEY` สำหรับทดสอบฮาร์ดแวร์, ถอด `epiphany-browser` ใน `BLOAT`, และติดตั้ง GKI `bwrap` fallback wrapper ตอนสร้าง rootfs
+- **`T2-07` + `T1-08` (QEMU Layer 1 Gate hardening):** เพิ่มการตรวจ `Wants`/`After` ของ GPU, `dconf compile` ของ `/usr/share/gdm/dconf` (OSK + idle + power keys), `tb330xu-udev-control` (`0755`), `10-tb330xu-node.conf`, และการตรวจฟอนต์ `Noto Looped Thai`, `Noto Serif Thai`, `Ubuntu` ใน `scripts/test-rootfs-qemu.sh`
 
-| ข้อ | ยืนยันโดย |
-|---|---|
-| `CRITICAL-01..04` | #8, ตรวจซ้ำ #20 |
-| `CRITICAL-06` | #11, #20 (ตามขอบเขต; Flatpak ยังเสี่ยง) |
-| `HIGH-02`, `MEDIUM-03`, `LOW-01`, `LOW-02` | #8 |
-| `HIGH-07` | #14, #20 |
-| `HIGH-08` | #14, #20 (ช่วงคัดลอกสุดท้ายยังเสี่ยง) |
-| `HIGH-04`, `HIGH-09`, `HIGH-13`, `MEDIUM-02`, `MEDIUM-05`, `MEDIUM-06` | #20 |
-| `HIGH-01`, `HIGH-03`, `HIGH-05` | #23 |
+### 2. Selected Performance Fixes (`[HIGH-ROI PERFORMANCE]`)
+- **`T3-02` + `T3-03` (`tb330xu-powersave`):** แก้อาการจำเพดานความถี่ภายนอกค้างถาวรใน `baseline` และแยกสถานะ `backlight unknown` ออกจาก `screen off` พร้อมเพิ่ม regression tests ใน `overlay-fixes/tests/test_powersave.py`
+- **`T3-04` (`tracker-miner-fs-3`):** เพิ่ม `overlay-pro/etc/dconf/db/local.d/03-tb330xu-tracker` (`index-removable-devices=false` และยกเว้น `sdcard`, `SSD`, `.tb330xu-offload`) โดยยังคงการค้นหาไฟล์ใน Home ของ Nautilus
+- **`T3-18` (`gnome-software` autostart):** เพิ่ม `overlay-pro/etc/xdg/autostart/org.gnome.Software.desktop` ปิดเฉพาะ background service ตอนล็อกอิน (เปิดแอปจากไอคอนได้ตามปกติ)
+- **`T3-20` (Firefox Wayland):** เพิ่ม `overlay-pro/etc/environment.d/91-tb330xu-firefox.conf` (`MOZ_ENABLE_WAYLAND=1`)
 
-`TimeoutStartSec=15` (ข้อ Minor เพิ่มเติม ไม่นับใน 27) ผ่านใน #23
-
-### แก้แล้ว ตรวจในเครื่องเท่านั้น (Auditor ยังไม่ตรวจซ้ำ) — 6 ข้อ
-
-| ข้อ | ผลล่าสุดจาก Auditor | การแก้ |
-|---|---|---|
-| `CRITICAL-05` | FAIL (#23) | `still_free` → `format_guard` ตรวจ root และการ์ดจาก mount snapshot เดียว |
-| `HIGH-06` | FAIL (#23) | `require_zram` บังคับ kernel release เดียว, config คีย์ละค่า, marker บรรทัดเดียว |
-| `HIGH-10` | FAIL (#23) | scanner แยกขอบเขตตัวแปรชั่วคราวและ pipeline |
-| `HIGH-11` | FAIL (#23) | MDRM ตรวจ `blkid`, `stage1.conf`, `--verify-load-sequence` |
-| `MEDIUM-01` | FAIL (#23) | บังคับ `--ibus` ใน exec ของ libthai |
-| `MEDIUM-04` | FAIL (#23) | ปฏิเสธคีย์ config ซ้ำ |
-
-นอกเหนือ 27 ข้อ: `tb330xu-first-login` ปฏิเสธ `root` และบัญชีที่ UID / GID / home ไม่ใช่ผู้ใช้ปกติ (ข้อสังเกต Major ใน #23)
-
-### ข้อจำกัดคงเหลือ — 1 ข้อ
-
-`HIGH-12`: SHA-256 ของ stock ตรง 9/9 อิมเมจ ทั้ง cache และดาวน์โหลด (#20, #23) ยังไม่มี manifest ลงนามจากผู้ผลิต
-
-## หลักฐานตรวจในเครื่องรอบสุดท้าย
-
-`p3-signoff-local.log` (Leader):
-
-- ผ่าน: `bash -n` (7 scripts), `py_compile`, PyYAML, ShellCheck (5 scripts หลัก), patcher 2 รอบ + reverse check, CI scanner self-test + scan เต็ม, upstream clones สะอาด
-- `test-rootfs-checks.py` 3/3, `test_powersave.py` 5/5, `test-defaults.py` 65/65
-- log มี traceback ของ `test-defaults.py` (path ไม่พบ) และ usage error ของ `test-vendor-boot.py` จากการเรียก argument ผิด; `test-defaults.py` ผ่านในการรันถัดมา ส่วน **`test-vendor-boot.py` ไม่มีผลผ่านใน log**
-
-Writer รันซ้ำ (#26):
-
-- `test-mdrm.py` กับ stage `dev2-t24.pNZGhC9z/run3`: **6/6 ใน Ubuntu PRoot**; บน host Android ได้ 4/6 (เรียก `blkid` ไม่ได้)
-- `test-rootfs-checks.py` 3/3, `test_powersave.py` 5/5
-
-ตามรายงานของทีม (Writer ไม่ได้รันซ้ำ):
-
-- Set A 14/14 (ไม่พบ log)
-- `loadsim` 191/191 (Dev2)
-
-## File map (ไม่ซ้อนกัน)
+## File Map
 
 | พื้นที่ | หน้าที่ |
 |---|---|
-| `.github/workflows/build-and-test-tb330xu.yml` | build, partition scan, gate, package, release |
-| `patches/apply-upstream-fixes.sh` | apply fixes ลงสำเนา upstream |
-| `overlay-fixes/` | `*.patch`, ไฟล์แก้ upstream, `tests/` |
-| `scripts/apply-tb330xu-pro-layer.sh` | ติดตั้ง Pro layer ลง rootfs |
-| `overlay-pro/` | Thai desktop, fonts, performance, first-login, SD tool / unit / udev |
-| `scripts/test-rootfs-qemu.sh` | QEMU Pre-Flight Gate (Layer 1 + 2) |
-| `README.md`, `CHECKPOINT.md` | เอกสาร |
+| `.github/workflows/build-and-test-tb330xu.yml` | build, protected-partition scan, QEMU gate, `MANIFEST.txt` / `fetch-stock-xu.py` packaging, release |
+| `patches/apply-upstream-fixes.sh` | apply fixes ลงสำเนา upstream อย่าง idempotent |
+| `overlay-fixes/` | `tb330xu.patch`, `tb330fu.patch`, helper scripts, `tests/` |
+| `scripts/apply-tb330xu-pro-layer.sh` | ติดตั้ง Pro layer, packages, greeter dconf, GKI `bwrap` wrapper, Sarabun, services ลง rootfs |
+| `overlay-pro/` | Thai desktop, tracker/wayland/autostart configs, non-`devtmpfs` generator & zram drop-in, logind/GDM overrides, first-login, SD tool / unit / udev |
+| `scripts/test-rootfs-qemu.sh` | Mandatory QEMU Pre-Flight Gate (Layer 1 ARM64 chroot + Layer 2 QEMU boot) |
+| `README.md`, `CHECKPOINT.md` | คู่มือ build / verify / backup / slot-safe flash / rollback และบันทึกสถานะ |
 
-## ต้องรู้ก่อนทำต่อ
+## Next Steps
 
-- push เข้า `main` = build + QEMU Gate เท่านั้น ไม่ publish
-- Release = `workflow_dispatch` + `publish_release=true`; เป็น pre-release เว้นแต่ `confirm_hw_verified=true`
-- `tb330xu-sdcard@.service`: gate ต้องการ `ExecStart=/usr/local/sbin/tb330xu-sd-ssd mount /dev/%I`, `TimeoutStartSec=15`, ไม่มี `[Install]`
-- ผลลัพธ์ workflow ไม่มี `boot_tb330xu.img` / `vbmeta.img`
-- ก่อนแก้ไฟล์ให้เก็บสำเนา (ไม่มี git)
-
-## Next steps
-
-1. ให้ Auditor ตรวจ 6 ข้อและ first-login ซ้ำเมื่อมี credit
-2. push ขึ้น GitHub **เมื่อผู้ใช้อนุมัติเท่านั้น** แล้วรัน CI + QEMU Gate
-3. ยืนยันเรื่อง boot image สำหรับขั้นตอน flash
-4. ตัดสินนโยบาย `flatpak` offload และช่วง writer ก่อนลบต้นทาง
-5. ทดสอบบน TB330XU จริง: backup ก่อน, ใช้ MicroSD ทดสอบ
-
-## หลักฐาน
-
-อยู่ใน `/data/user/0/ai.antigem/files/usr/tmp/` (นอกโปรเจกต์ และเป็นพื้นที่ชั่วคราว):
-
-- `audit.md`, `p3-test-report.md`, `p3-audit-report.md`
-- `p3-reaudit-report.md` (#8), `p3-reaudit2-report.md` (#11), `p3-closure-audit.md` (#14)
-- `p3-major-audit.md` (#20), `p3-final-audit.md` (#23)
-- `p3-signoff-local.log`
+1. รอผู้ใช้อนุมัติ `git push origin main` เพื่อรัน CI + Mandatory QEMU Pre-Flight Gate บน commit ของ Phase 2
+2. หลัง CI เขียวครบทุกขั้น ดาวน์โหลดชุดอิมเมจที่ผ่าน gate พร้อมรัน `python3 fetch-stock-xu.py stock_xu` และตรวจ `SHA256SUMS.txt` + SHA-256 ของ `rootfs_tb330xu.simg` เทียบกับ `MANIFEST.txt`
+3. ทดสอบบนฮาร์ดแวร์ `TB330XU` จริงตามลำดับความปลอดภัย: สำรอง `boot`/`vendor_boot`/`dtbo`/`vbmeta` ด้วย `mtkclient` → ตรวจ `current-slot` → ฝัง `TB_SSH_PUBKEY` สำหรับรอบทดสอบแรก → แฟลชและเก็บผลตรวจ Panfrost 90 Hz, ZRAM, เสียง, LTE และ MicroSD hotplug

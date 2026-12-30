@@ -313,6 +313,14 @@ jobs:
           test -s "$dist/rootfs_tb330xu.simg"
           test "$(stat -c %s "$dist/vendor_boot_tb330xu_ubuntu.img")" -eq 67108864
           cp "$dist/vendor_boot_tb330xu_ubuntu.img" "$dest/"
+          install -m 0755 "$TB_BUILD/scripts/fetch-stock-xu.py" "$dest/fetch-stock-xu.py"
+          boot_dbg_sha=501ace903150680784f5d9b073af7e0ac2d552c94990d42821ff987f4842abbd
+          vbmeta_sha=33287032a1b972c86e7ce63364f5c2b8ea206ad9f6665b1978625cb9ff9667c5
+          printf '%s  %s\n' \
+            "$boot_dbg_sha" "$TB_BUILD/stock_xu/boot-debug.img" \
+            "$vbmeta_sha" "$TB_BUILD/stock_xu/vbmeta.img" | sha256sum -c -
+          simg_hash=$(sha256sum "$dist/rootfs_tb330xu.simg")
+          simg_bytes=$(stat -c %s "$dist/rootfs_tb330xu.simg")
           zstd -T0 -10 "$dist/rootfs_tb330xu.simg" -o "$dest/rootfs_tb330xu.simg.zst"
           cd "$dest"
           archive=rootfs_tb330xu.simg.zst
@@ -331,14 +339,20 @@ jobs:
             printf 'TB330FU upstream: 684d207fbe7fc3b8a3d7c704c949055f8787daf9\n'
             printf 'DRM mode: %s\n' "$TB_DRM_MODE"
             printf 'Gate: PASS (Layer 1 ARM64 chroot and Layer 2 QEMU generic-kernel guest swap/zstd, tablet runtime requires separate sign-off)\n'
-            printf 'Split assets: concatenate .part-* in ascending order before zstd decompression.\n'
+            printf 'Split assets: concatenate .part-* in ascending order before zstd -dk decompression.\n'
+            printf 'Slot & userdata safety: inspect current-slot (a/b) first; NEVER use -w or reformat userdata.\n'
             printf '\nRelease assets (bytes):\n'
-            stat -c '%n %s' vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst*
+            stat -c '%n %s' fetch-stock-xu.py vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst*
+            printf '\nDecompressed sparse rootfs (verify after zstd -dk):\n'
+            printf '%s  rootfs_tb330xu.simg (%s bytes)\n' "${simg_hash%% *}" "$simg_bytes"
+            printf '\nRequired ZUI 17.0.102 ROW stock companion images (run: python3 fetch-stock-xu.py stock_xu):\n'
+            printf '%s  stock_xu/boot-debug.img (6.6.30-android15-8-gda510ce0fdcf-4k; required in active boot slot)\n' "$boot_dbg_sha"
+            printf '%s  stock_xu/vbmeta.img (install with verity and verification disabled in active vbmeta slot)\n' "$vbmeta_sha"
             printf '\nRaw ext4 Actions artifact:\n'
             hash=$(sha256sum "$dist/rootfs_tb330xu.ext4")
             printf '%s  rootfs_tb330xu.ext4\n' "${hash%% *}"
           } > MANIFEST.txt
-          sha256sum MANIFEST.txt vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst* > SHA256SUMS.txt
+          sha256sum MANIFEST.txt fetch-stock-xu.py vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst* > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
       - name: Retain raw ext4
         uses: actions/upload-artifact@v4
@@ -376,6 +390,7 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum --strict -c SHA256SUMS.txt
+          test -s fetch-stock-xu.py
           test "$(stat -c %s vendor_boot_tb330xu_ubuntu.img)" -eq 67108864
           for part in rootfs_tb330xu.simg.zst*; do
             test -s "$part"
@@ -388,5 +403,5 @@ jobs:
           if [[ "$HW_VERIFIED" == true ]]; then prerelease=false; fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --draft --prerelease="$prerelease" --title "TB330XU Ubuntu 24.04 ($GITHUB_RUN_NUMBER)" --notes-file MANIFEST.txt \
-            MANIFEST.txt SHA256SUMS.txt vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst*
+            MANIFEST.txt SHA256SUMS.txt fetch-stock-xu.py vendor_boot_tb330xu_ubuntu.img rootfs_tb330xu.simg.zst*
           gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false

@@ -4,8 +4,10 @@ set -euo pipefail
 exec 9>/run/tb330xu-android-layout.lock
 flock 9
 
-system=/mnt/android/system_a/system
-vendor=/mnt/android/vendor_a
+slot=${1:-}
+[[ $slot == _a || $slot == _b ]] || { echo "Invalid Android slot" >&2; exit 1; }
+system=/mnt/android/system$slot/system
+vendor=/mnt/android/vendor$slot
 
 bind_path() {
     local source=$1 target=$2

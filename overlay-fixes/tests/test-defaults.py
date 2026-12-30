@@ -45,9 +45,11 @@ def check_defaults(xu):
         gpu_val = gpu_text[gpu_text.index("config=/etc/default/tb330xu"):gpu_text.index('mkdir -p "$D"')]
         gpu_val = 'K() { echo "$*" >&2; }\n' + gpu_val.replace("/etc/default/tb330xu", '"$1"')
         hw_text = (xu / "overlay/usr/libexec/tb330xu-hw-extras.sh").read_text()
+        hw_start = hw_text.index("TB_DRM_MODE=$(")
+        hw_end = hw_text.index("\nesac", hw_start) + len("\nesac")
         hw_val = (
             'fail() { echo "$*" >&2; exit 1; }\nload_module() { :; }\nM=/tmp\n'
-            + hw_text[hw_text.index("TB_DRM_MODE=$("):].replace("/etc/default/tb330xu", '"$1"')
+            + hw_text[hw_start:hw_end].replace("/etc/default/tb330xu", '"$1"')
         )
         for label, shell, snippet in (("tb330fu-gpu.sh", "sh", gpu_val),
                                       ("tb330xu-hw-extras.sh", "bash", hw_val)):

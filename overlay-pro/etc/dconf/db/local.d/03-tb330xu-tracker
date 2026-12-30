@@ -1,0 +1,5 @@
+# Retain Tracker's default exclusions and home search directories while ignoring MicroSD mount/link names.
+# Note: Tracker 3 forbids '/' in ignored-directories (basenames/globs only).
+[org/freedesktop/tracker/miner/files]
+index-removable-devices=false
+ignored-directories=['po', 'CVS', 'core-dumps', 'lost+found', 'sdcard', 'SSD', '.tb330xu-offload']

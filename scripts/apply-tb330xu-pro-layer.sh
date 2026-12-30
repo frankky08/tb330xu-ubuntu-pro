@@ -40,11 +40,11 @@ PACKAGES=(
     # desktop and the nine native apps
     gdm3 gnome-shell gnome-session gnome-control-center dbus-user-session
     firefox firefox-l10n-th nautilus gnome-terminal gnome-software gnome-calculator file-roller
-    gnome-system-monitor gnome-tweaks gnome-shell-extension-manager packagekit
+    gnome-system-monitor gnome-tweaks gnome-shell-extension-manager packagekit bubblewrap
     # performance and MicroSD
     systemd-zram-generator earlyoom rsync fdisk e2fsprogs exfatprogs dosfstools util-linux
 )
-BLOAT=(snapd gnome-software-plugin-snap ibus-libpinyin language-pack-zh-hans language-pack-zh-hans-base
+BLOAT=(snapd gnome-software-plugin-snap epiphany-browser ibus-libpinyin language-pack-zh-hans language-pack-zh-hans-base
     language-pack-gnome-zh-hans language-pack-gnome-zh-hans-base)
 [[ $TB_KEEP_CJK == 1 ]] || BLOAT+=(fonts-noto-cjk fonts-noto-cjk-extra)
 # Never remove these, even as a side effect of removing bloat.
@@ -99,7 +99,7 @@ own_root() { # relative path of a file
 
 install_file() { # relative path under overlay-pro
     local rel=$1 mode=0644 d own=()
-    case $rel in usr/local/sbin/* | usr/local/bin/*) mode=0755 ;; esac
+    case $rel in usr/local/sbin/* | usr/local/bin/* | etc/systemd/system-generators/*) mode=0755 ;; esac
     d=$(dest_path "$rel")
     mkdir -p -- "${d%/*}"
     rm -f -- "$d"
@@ -347,6 +347,118 @@ install_packages() {
     apt_get clean
 }
 
+# Keep package updates pointed at the real binary. Only that binary needs
+# setuid on the vendor GKI. Never grant it to an existing local replacement.
+install_bwrap() {
+    local wrapper real checksum
+    wrapper=$(dest_path usr/bin/bwrap)
+    real=$(dest_path usr/bin/bwrap.real)
+    [[ -e $wrapper || -e $real ]] || die "bubblewrap package is missing /usr/bin/bwrap"
+    [[ ! -L $wrapper && ! -L $real ]] || die "unexpected bwrap symlink"
+    checksum=$(in_root dpkg-query --control-show bubblewrap md5sums | awk '$2 == "usr/bin/bwrap" {print $1}')
+    [[ $checksum =~ ^[0-9a-f]{32}$ ]] || die "missing bubblewrap package checksum"
+    in_root dpkg-divert --local --rename --divert /usr/bin/bwrap.real --add /usr/bin/bwrap
+    [[ -f $real && $(stat -c %h "$real") == 1 ]] || die "missing or linked bwrap.real"
+    printf '%s  /usr/bin/bwrap.real\n' "$checksum" | in_root md5sum --check --status \
+        || die "bwrap.real does not match the installed bubblewrap package"
+    in_root chown root:root /usr/bin/bwrap.real
+    in_root chmod 04755 /usr/bin/bwrap.real
+    write_file usr/bin/bwrap <<'BWRAP'
+#!/usr/bin/python3 -I
+"""GKI fallback for bubblewrap. Leave app arguments and supported isolation intact."""
+import os
+import sys
+
+REAL = "/usr/bin/bwrap.real"
+# Options with operands must consume them even when a value looks like a flag.
+TWO = set("""--setenv --bind --bind-try --dev-bind --dev-bind-try --ro-bind --ro-bind-try
+             --bind-fd --ro-bind-fd --file --bind-data --ro-bind-data --symlink --chmod""".split())
+ZERO = set("""--help --version --unshare-net --unshare-uts --unshare-cgroup
+              --unshare-cgroup-try --clearenv --die-with-parent""".split())
+DROP_0 = {"--unshare-user", "--unshare-user-try", "--disable-userns", "--assert-userns-disabled",
+          "--unshare-pid", "--as-pid-1", "--unshare-ipc", "--new-session", "--share-net"}
+DROP_1 = {"--uid", "--gid", "--userns", "--userns2", "--userns-block-fd", "--pidns", "--size"}
+
+
+def has_share_net(args, *, from_fd=False):
+    i = 0
+    while i < len(args):
+        opt = args[i]
+        if opt == "--" or not opt.startswith("--"):
+            return False
+        if opt == "--share-net":
+            return True
+        if opt == "--args" and i + 1 < len(args) and not from_fd:
+            i += 2
+        elif opt in DROP_0 or opt in ZERO or opt == "--unshare-all":
+            i += 1
+        elif opt in TWO:
+            i += 3
+        else:
+            i += 2
+    return False
+
+
+def options(args, *, share_net=False, from_fd=False):
+    if has_share_net(args, from_fd=from_fd):
+        share_net = True
+    i = 0
+    while i < len(args):
+        opt = args[i]
+        if opt == "--" or not opt.startswith("--"):
+            yield from args[i:]
+            return
+        if opt in DROP_0:
+            i += 1
+        elif opt in DROP_1:
+            i += 2
+        elif opt == "--unshare-all":
+            yield "--unshare-uts"
+            if not share_net:
+                yield "--unshare-net"
+            yield "--unshare-cgroup-try"
+            i += 1
+        elif opt == "--args" and i + 1 < len(args):
+            if from_fd:
+                sys.exit("bwrap: nested --args")
+            with os.fdopen(int(args[i + 1]), "rb") as source:
+                raw = source.read()
+            words = os.fsdecode(raw.removesuffix(b"\0")).split("\0") if raw else []
+            fd = os.memfd_create("bwrap-args", 0)
+            with os.fdopen(fd, "wb", closefd=False) as dest:
+                for word in options(words, share_net=share_net, from_fd=True):
+                    dest.write(os.fsencode(word) + b"\0")
+                dest.seek(0)
+            yield from ("--args", str(fd))
+            i += 2
+        else:
+            end = i + (3 if opt in TWO else 1 if opt in ZERO else 2)
+            yield from args[i:end]
+            i = end
+
+
+def arguments(argv, release, namespaces):
+    # Restrict the fallback to the namespace set of the tablet's GKI.
+    if "android" in release and "mnt" in namespaces and namespaces.isdisjoint({"user", "pid", "ipc"}):
+        return list(options(argv))
+    return argv
+
+
+if __name__ == "__main__":
+    release = os.uname().release
+    try:
+        namespaces = set(os.listdir("/proc/self/ns")) if "android" in release else set()
+    except OSError:
+        namespaces = set()
+    argv = arguments(sys.argv[1:], release, namespaces)
+    os.execv(REAL, [REAL, *argv])
+BWRAP
+    chmod 0755 "$wrapper"
+    [[ $(in_root stat -c '%u:%g:%a' /usr/bin/bwrap.real) == 0:0:4755 &&
+       $(in_root stat -c '%u:%g:%a' /usr/bin/bwrap) == 0:0:755 ]] || die "invalid bwrap ownership or modes"
+    in_root /usr/bin/bwrap --version || die "cannot execute GKI bwrap wrapper"
+}
+
 install_sarabun() {
     local sums="$OVERLAY/usr/share/tb330xu/sarabun.sha256" sum name dir
     mkdir -p -- "$TB_CACHE/sarabun"
@@ -399,6 +511,12 @@ experimental-features=['scale-monitor-framebuffer']
 screen-keyboard-enabled=true
 [org/gnome/desktop/input-sources]
 sources=[('xkb', 'us'), ('xkb', 'th')]
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+power-button-action='nothing'
 # END tb330xu
 GREETER
     own_root etc/gdm3/greeter.dconf-defaults
@@ -504,6 +622,7 @@ main() {
     require_zram
     check_password_hash
     install_packages
+    install_bwrap
     install_overlay
     install_sarabun
     configure_system

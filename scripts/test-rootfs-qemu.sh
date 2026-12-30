@@ -160,11 +160,15 @@ for name in th_TH en_US; do
     printf '%s\n' "$locales" | grep -Eix "$name\\.utf-?8" >/dev/null || fail "missing $name.UTF-8"
 done
 fonts=$(fc-list --format '%{family}\n')
-printf '%s\n' "$fonts" | grep -Fi 'Noto Sans Thai' >/dev/null || fail 'missing Noto Sans Thai'
+printf '%s\n' "$fonts" | grep -Eix '(.*,)?Noto Sans Thai(,.*)?' >/dev/null || fail 'missing Noto Sans Thai'
+printf '%s\n' "$fonts" | grep -Eix '(.*,)?Noto (Sans Thai Looped|Looped Thai)(,.*)?' >/dev/null ||
+    fail 'missing Noto Looped Thai'
+printf '%s\n' "$fonts" | grep -Eix '(.*,)?Noto Serif Thai(,.*)?' >/dev/null || fail 'missing Noto Serif Thai'
+printf '%s\n' "$fonts" | grep -Eix '(.*,)?Ubuntu(,.*)?' >/dev/null || fail 'missing Ubuntu font'
 printf '%s\n' "$fonts" | grep -Ei '(Garuda|Kinnari|Laksaman|Loma|Norasi|Purisa|Sawasdee|Tlwg|Umpush|Waree)' >/dev/null ||
     fail 'missing TLWG fonts'
 printf '%s\n' "$fonts" | grep -Fi 'Noto Color Emoji' >/dev/null || fail 'missing Noto Color Emoji'
-printf '%s\n' "$fonts" | grep -Eix 'Sarabun(,.*)?' >/dev/null || fail 'missing Sarabun'
+printf '%s\n' "$fonts" | grep -Eix '(.*,)?Sarabun(,.*)?' >/dev/null || fail 'missing Sarabun'
 [[ "$(fc-match -f '%{family}' Sarabun)" == *Sarabun* ]] || fail 'Sarabun fallback'
 [[ "$(dpkg-query -W -f='${db:Status-Status}' ibus-libthai)" == installed ]] ||
     fail 'missing ibus-libthai'
@@ -233,9 +237,40 @@ grep -Eq '^(Wants|Requires)=([^[:space:]]+[[:space:]]+)*display-manager\.service
     fail 'graphical.target lacks display-manager.service'
 dropin=/etc/systemd/system/gdm.service.d/10-panfrost.conf
 mutter=/etc/environment.d/90-tb330-mutter.conf
-for key in Requires After; do
+for key in Wants After; do
     grep -Fxq "$key=tb330fu-gpu.service" "$dropin" || fail "GDM missing $key GPU dependency"
 done
+if grep -Eq '^[[:space:]]*Requires=.*tb330fu-gpu\.service([[:space:]]|$)' "$dropin"; then
+    fail 'GDM must not hard-require tb330fu-gpu.service'
+fi
+greeter_db=/tmp/tb330xu-greeter.db
+greeter_profile=/tmp/tb330xu-greeter.profile
+rm -f -- "$greeter_db" "$greeter_profile"
+dconf compile "$greeter_db" /usr/share/gdm/dconf || fail 'cannot compile GDM greeter dconf database'
+printf 'file-db:%s\n' "$greeter_db" > "$greeter_profile"
+[[ "$(DCONF_PROFILE="$greeter_profile" dconf read /org/gnome/desktop/a11y/applications/screen-keyboard-enabled)" == true ]] ||
+    fail 'GDM greeter OSK is not enabled'
+[[ "$(DCONF_PROFILE="$greeter_profile" dconf read /org/gnome/desktop/session/idle-delay)" == 'uint32 0' ]] ||
+    fail 'GDM greeter idle-delay must be uint32 0'
+for pkey in sleep-inactive-ac-type sleep-inactive-battery-type power-button-action; do
+    [[ "$(DCONF_PROFILE="$greeter_profile" dconf read "/org/gnome/settings-daemon/plugins/power/$pkey")" == "'nothing'" ]] ||
+        fail "GDM greeter power setting $pkey is not 'nothing'"
+done
+rm -f -- "$greeter_db" "$greeter_profile"
+udev_gen=/etc/systemd/system-generators/tb330xu-udev-control
+[[ -f "$udev_gen" && ! -L "$udev_gen" && -x "$udev_gen" ]] ||
+    fail 'missing executable tb330xu-udev-control generator'
+[[ "$(stat -c '%u:%g:%a' "$udev_gen")" == '0:0:755' ]] ||
+    fail 'tb330xu-udev-control must be root:root 0755'
+grep -Fq '/run/udev/control' "$udev_gen" || fail 'tb330xu-udev-control does not prepare /run/udev/control'
+zram_node=/etc/systemd/system/systemd-zram-setup@.service.d/10-tb330xu-node.conf
+[[ -f "$zram_node" && ! -L "$zram_node" && -s "$zram_node" ]] ||
+    fail 'missing systemd-zram-setup@.service.d/10-tb330xu-node.conf'
+grep -Eq '^[[:space:]]*ExecStartPre=.*mknod.*/dev/%i' "$zram_node" ||
+    fail 'zram node drop-in missing mknod /dev/%i ExecStartPre'
+if grep -Fq 'tb330fu-devd' "$zram_node"; then
+    fail 'zram node drop-in must not order against tb330fu-devd'
+fi
 grep -Fxq "EnvironmentFile=$mutter" "$dropin" || fail 'GDM does not use the desktop DRM settings'
 grep -Fxq "TB_DRM_MODE=$TB_DRM_MODE" "$mutter" || fail 'Mutter DRM mode mismatch'
 if [[ $TB_DRM_MODE == simpledrm ]]; then
@@ -369,7 +404,9 @@ for user in users:
         raise SystemExit(f"FAIL Layer 1: wrong display profile in {xml}")
 
 system_files = [Path("/usr/libexec/tb330xu-set-orientation"), Path("/usr/local/sbin/tb330xu-powersave"),
-                Path("/etc/systemd/system/tb330xu-charger.service"), Path("/usr/local/sbin/tb330xu-sd-ssd")]
+                Path("/etc/systemd/system/tb330xu-charger.service"), Path("/usr/local/sbin/tb330xu-sd-ssd"),
+                Path("/etc/systemd/system-generators/tb330xu-udev-control"),
+                Path("/etc/systemd/system/systemd-zram-setup@.service.d/10-tb330xu-node.conf")]
 unit = Path("/etc/systemd/system/tb330xu-first-login.service")
 if unit.is_file():
     system_files.extend((Path("/usr/local/sbin/tb330xu-first-login"), unit))

@@ -279,10 +279,10 @@ index 7c2db53..556e81b 100755
 +    /bin/sh -c "rm -f $D/audio-started && sync" || { rm -f "$D/audio-started" && sync || exit 1; }
  exit 0
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
-index 68acc9c..93d29d6 100755
+index 68acc9c..2ef23bb 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
 +++ b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
-@@ -10,14 +10,24 @@
+@@ -10,6 +10,16 @@
  M=/usr/lib/tb330fu/modules
  D=/var/lib/tb330fu
  K() { echo "TB330FU GPU: $*" > /dev/kmsg; }
@@ -297,12 +297,10 @@ index 68acc9c..93d29d6 100755
 +    *) K "unknown DRM mode"; exit 1 ;;
 +esac
  mkdir -p "$D"
--if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 0; fi
-+if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 1; fi
+ if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 0; fi
  if [ -e "$D/gpu-started" ]; then
-     K "the previous boot did not stay up for 2 minutes after the GPU bring-up (marker $D/gpu-started): skipping it this time"
--    rm -f "$D/gpu-started"; sync; exit 0
-+    rm -f "$D/gpu-started"; sync; exit 1
+@@ -17,7 +27,7 @@ if [ -e "$D/gpu-started" ]; then
+     rm -f "$D/gpu-started"; sync; exit 0
  fi
  : > "$D/gpu-started"; sync
 -if [ ! -e /sys/module/simpledrm/parameters/drm_name ]; then
@@ -310,13 +308,15 @@ index 68acc9c..93d29d6 100755
      K "replacing simpledrm by $M/simpledrm.ko"
      rmmod simpledrm 2>/dev/null
      # without any display driver the desktop cannot start: if the new module is refused, fall back to the last version known to work on this device
-@@ -33,8 +43,13 @@ fi
+@@ -32,9 +42,14 @@ if [ ! -d /sys/module/panfrost ]; then
+ fi
  i=0
  while [ ! -c /dev/dri/renderD128 ] && [ "$i" -lt 400 ]; do i=$((i + 1)); sleep 0.1; done
- if [ ! -c /dev/dri/renderD128 ]; then K "no render node after 40 s, staying with software rendering"; rm -f "$D/gpu-started"; exit 1; fi
+-if [ ! -c /dev/dri/renderD128 ]; then K "no render node after 40 s, staying with software rendering"; rm -f "$D/gpu-started"; exit 1; fi
 -echo mediatek > /sys/module/simpledrm/parameters/drm_name
 -echo 1 > /sys/module/simpledrm/parameters/gpu_sync
 -K "GPU ready: Panfrost render node present, display driver name '$(cat /sys/module/simpledrm/parameters/drm_name)', gpu_sync=$(cat /sys/module/simpledrm/parameters/gpu_sync)"
++if [ ! -c /dev/dri/renderD128 ]; then K "no render node after 40 s, staying with software rendering"; rm -f "$D/gpu-started"; sync; exit 0; fi
 +if [ "$TB_DRM_MODE" = mdrm ]; then
 +    [ -d /sys/module/mediatek_drm ] || { K "native MediaTek DRM missing"; exit 1; }
 +    K "GPU ready: Panfrost render node present, native MediaTek DRM"

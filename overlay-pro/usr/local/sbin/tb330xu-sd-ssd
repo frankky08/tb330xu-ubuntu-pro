@@ -489,7 +489,8 @@ cmd_mount() {
     uuid=$(probe UUID "$dev") || die "cannot read $dev"
     case $type in
         ext4) opts=rw,noatime,nodiratime,exec,nosuid,nodev ;;
-        exfat | vfat) opts=rw,noatime,nodiratime,exec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022 ;;
+        exfat) opts=rw,noatime,nodiratime,exec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022 ;;
+        vfat) opts=rw,noatime,nodiratime,exec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022,utf8 ;;
         *) die "$dev: unsupported or missing filesystem '${type:-none}' (ext4, exfat, vfat)" ;;
     esac
     line=$(mount_at "$MNT") || die "cannot read the mount table"
@@ -706,7 +707,7 @@ cmd_format() {
     wipefs -a "$disk"
     still_free "$name" "$ident"
     printf 'label: gpt\ntype=linux\n' | sfdisk --wipe always --wipe-partitions always "$disk"
-    udevadm settle --timeout=10
+    udevadm settle --timeout=10 || true
     part=${disk}p1
     for ((i = 0; i < 50; i++)); do is_block "$part" && break; sleep 0.2; done
     dev_mm "${part##*/}" > /dev/null || die "$part did not appear; reinsert the card"
@@ -714,7 +715,7 @@ cmd_format() {
     still_free "$name" "$ident"
     mkfs.ext4 -F -L TB330XU_SD -m 0 "$part"
     exec 8<&-
-    udevadm settle --timeout=10
+    udevadm settle --timeout=10 || true
     cmd_mount "$part"
     note "ready: your files go in $MNT/$DATADIR"
 }

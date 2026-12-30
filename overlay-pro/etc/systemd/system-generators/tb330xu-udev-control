@@ -1,0 +1,3 @@
+#!/bin/sh
+# The vendor kernel has no devtmpfs. Ensure /run/udev/control exists before PID 1 checks for udev.
+[ -e /run/udev/control ] || { mkdir -p /run/udev && : > /run/udev/control; }

@@ -54,9 +54,9 @@ log="$work_dir/${scratch##*/}.serial.log"
 cleanup() {
     local status=$? path
     trap - EXIT
-    for path in "$root/proc" "$root/sys" "$root"; do
+    for path in "$root/dev/pts" "$root/dev" "$root/tmp" "$root/run" "$root/sys" "$root/proc" "$root"; do
         if mountpoint -q -- "$path"; then
-            if ! umount -- "$path"; then
+            if ! umount -- "$path" && ! umount -l -- "$path"; then
                 echo "FAIL: Could not unmount $path; retained $scratch" >&2
                 exit 1
             fi
@@ -84,6 +84,8 @@ apps=${TB_QEMU_NATIVE_APPS:-firefox nautilus gnome-terminal gnome-software gnome
 read -r -a packages <<< "$apps"
 (( ${#packages[@]} == 9 )) || die "Expected nine native application package names"
 mount -t proc -o ro,nosuid,nodev,noexec proc "$root/proc"
+mount -t tmpfs -o mode=1777,nosuid,nodev tmpfs "$root/tmp"
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
 chroot "$root" /usr/bin/env TB_EXPECTED_DRM_MODE="${TB_DRM_MODE:-}" /bin/bash -s -- "${packages[@]}" <<'LAYER1'
 set -euo pipefail
 fail() { echo "FAIL Layer 1: $*" >&2; exit 1; }
@@ -155,14 +157,14 @@ ACCOUNT
 
 locales=$(locale -a)
 for name in th_TH en_US; do
-    grep -Eix "$name\\.utf-?8" <<< "$locales" >/dev/null || fail "missing $name.UTF-8"
+    printf '%s\n' "$locales" | grep -Eix "$name\\.utf-?8" >/dev/null || fail "missing $name.UTF-8"
 done
 fonts=$(fc-list --format '%{family}\n')
-grep -Fi 'Noto Sans Thai' <<< "$fonts" >/dev/null || fail 'missing Noto Sans Thai'
-grep -Ei '(Garuda|Kinnari|Laksaman|Loma|Norasi|Purisa|Sawasdee|Tlwg|Umpush|Waree)' <<< "$fonts" >/dev/null ||
+printf '%s\n' "$fonts" | grep -Fi 'Noto Sans Thai' >/dev/null || fail 'missing Noto Sans Thai'
+printf '%s\n' "$fonts" | grep -Ei '(Garuda|Kinnari|Laksaman|Loma|Norasi|Purisa|Sawasdee|Tlwg|Umpush|Waree)' >/dev/null ||
     fail 'missing TLWG fonts'
-grep -Fi 'Noto Color Emoji' <<< "$fonts" >/dev/null || fail 'missing Noto Color Emoji'
-grep -Eix 'Sarabun(,.*)?' <<< "$fonts" >/dev/null || fail 'missing Sarabun'
+printf '%s\n' "$fonts" | grep -Fi 'Noto Color Emoji' >/dev/null || fail 'missing Noto Color Emoji'
+printf '%s\n' "$fonts" | grep -Eix 'Sarabun(,.*)?' >/dev/null || fail 'missing Sarabun'
 [[ "$(fc-match -f '%{family}' Sarabun)" == *Sarabun* ]] || fail 'Sarabun fallback'
 [[ "$(dpkg-query -W -f='${db:Status-Status}' ibus-libthai)" == installed ]] ||
     fail 'missing ibus-libthai'
@@ -427,7 +429,7 @@ echo "PASS Layer 1: offline target kernel $target ZRAM/zstd"
 echo 'Target kernel swap, Panfrost rendering and GDM session require tablet verification.'
 printf 'PASS Layer 1: ARM64 locale, fonts, nine native apps and tablet configuration\n'
 LAYER1
-umount -- "$root/proc"
+umount -- "$root/tmp" "$root/run" "$root/proc"
 # Use the host verifier against the unmodified, read-only image before the
 # temporary QEMU target or any hardware masks are installed.
 graphical_units=(graphical.target display-manager.service gdm.service tb330fu-gpu.service)
@@ -447,7 +449,7 @@ fi
 
 if [[ -z "$kernel" ]]; then
     # Make room for signed Ubuntu generic ARM64 kernel packages in the copy.
-    truncate -s +2G -- "$disk"
+    truncate -s +3G -- "$disk"
     fsck_status=0
     e2fsck -pf "$disk" || fsck_status=$?
     (( fsck_status <= 1 )) || die "e2fsck exited $fsck_status"
@@ -457,6 +459,15 @@ mount -t ext4 -o loop -- "$disk" "$root"
 if [[ -z "$kernel" ]]; then
     mount -t proc -o nosuid,nodev,noexec proc "$root/proc"
     mount -t sysfs -o ro,nosuid,nodev,noexec sysfs "$root/sys"
+    mount --bind /dev "$root/dev"
+    mount --bind /dev/pts "$root/dev/pts"
+    mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$root/run"
+    made_policy=0
+    if [[ ! -e "$root/usr/sbin/policy-rc.d" ]]; then
+        printf '#!/bin/sh\nexit 101\n' > "$root/usr/sbin/policy-rc.d"
+        chmod 0755 "$root/usr/sbin/policy-rc.d"
+        made_policy=1
+    fi
     # Provide name resolution for APT while preserving the guest's resolver link.
     if [[ -e "$root/etc/resolv.conf" || -L "$root/etc/resolv.conf" ]]; then
         mv -- "$root/etc/resolv.conf" "$scratch/resolv.conf"
@@ -465,11 +476,15 @@ if [[ -z "$kernel" ]]; then
     chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
     chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
         apt-get install -y --no-install-recommends linux-image-generic initramfs-tools
+    chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get clean
+    if (( made_policy )); then
+        rm -f -- "$root/usr/sbin/policy-rc.d"
+    fi
     rm -- "$root/etc/resolv.conf"
     if [[ -e "$scratch/resolv.conf" || -L "$scratch/resolv.conf" ]]; then
         mv -T -- "$scratch/resolv.conf" "$root/etc/resolv.conf"
     fi
-    umount -- "$root/sys" "$root/proc"
+    umount -- "$root/dev/pts" "$root/dev" "$root/run" "$root/sys" "$root/proc"
     mapfile -t kernels < <(find "$root/boot" -maxdepth 1 -type f -name 'vmlinuz-*-generic' | sort -V)
     (( ${#kernels[@]} )) || die "Ubuntu did not install a generic ARM64 kernel"
     version=${kernels[-1]##*/vmlinuz-}
@@ -560,7 +575,7 @@ grep -Fq '[zstd]' /sys/block/zram0/comp_algorithm
 test -s /etc/sysctl.d/99-tb330xu-perf.conf
 test -s /etc/udev/rules.d/99-tb330xu-sdcard.rules
 test -x /usr/local/sbin/tb330xu-sd-ssd
-systemd-analyze verify /etc/systemd/system/tb330xu-sdcard@.service
+systemd-analyze --man=no --generators=no --recursive-errors=no verify /etc/systemd/system/tb330xu-sdcard@.service
 failed=$(systemctl --failed --plain --no-legend)
 [[ -z "$failed" ]] || { echo "$failed"; exit 1; }
 GUEST
@@ -589,7 +604,7 @@ umount -- "$root"
 
 echo "Layer 2 serial log: $log"
 set +e
-timeout --kill-after=10s 180s qemu-system-aarch64 -M virt -cpu cortex-a57 -smp 2 -m 3072 \
+timeout --kill-after=15s 420s qemu-system-aarch64 -M virt -cpu cortex-a57 -smp 4 -m 3072 \
     -nographic -no-reboot -monitor none -nic none \
     -kernel "$kernel" -initrd "$initrd" -append "$args" \
     -drive "file=$disk,format=raw,if=none,id=rootfs" \

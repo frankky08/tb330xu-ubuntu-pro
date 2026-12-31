@@ -23,6 +23,8 @@ class GuardTest(unittest.TestCase):
         self.tool("python3", 'case "$2" in --slot) echo _a ;; esac')
         self.tool("systemd-run", f'echo "$*" >> {self.root}/timers; exit "${{TIMER_RC:-0}}"')
         self.tool("insmod", f'cat {self.state}/*-started >> {self.root}/marks; echo "insmod: ERROR: No such device" >&2; exit 1')
+        self.uuid = self.root / "proc/sys/kernel/random/uuid"
+        self.uuid.write_text("first\n")
         self.boot("a")
         self.guard = self.install(FU / "rootfs/overlay/usr/libexec/tb330fu-guard")
 
@@ -76,29 +78,47 @@ class GuardTest(unittest.TestCase):
         for _ in range(3):
             self.call("check", "gpu")
             self.call("arm", "gpu")
-        self.assertEqual((self.state / "gpu-started").read_text(), "2 b\n")
+        self.assertEqual((self.state / "gpu-started").read_text(), "2 b first\n")
 
     def test_marker_without_a_count_is_one_crash(self):
         for left in ("", "nonsense\n"):         # an empty file is what the earlier scripts wrote
             (self.state / "gpu-started").write_text(left)
             self.call("check", "gpu")
             self.call("arm", "gpu")
-            self.assertEqual((self.state / "gpu-started").read_text(), "2 a\n")
+            self.assertEqual((self.state / "gpu-started").read_text(), "2 a first\n")
 
     def test_switch_off(self):
         (self.state / "no-gpu").touch()
         self.assertIn("no-gpu exists", self.call("check", "gpu", expected=1))
         self.call("check", "audio")
 
-    def test_marker_expires(self):
+    def test_timer_only_clears_the_generation_that_settled(self):
+        marker = self.state / "gpu-started"
+        for token in ("first", "second"):
+            self.uuid.write_text(token + "\n")
+            self.call("arm", "gpu")
+            self.call("settle", "gpu", "120")
+            self.assertEqual(marker.read_text(), f"1 a {token}\n")
+        old, new = (self.root / "timers").read_text().splitlines()
+        for timer, token in ((old, "first"), (new, "second")):
+            self.assertIn("--on-active=120", timer.split())
+            self.assertIn("--timer-property=AccuracySec=1s", timer.split())
+            self.assertIn(f"--unit=tb330fu-guard-gpu-{token}", timer.split())
+            self.assertTrue(timer.endswith(f"{self.guard} clear gpu {token}"), timer)
+            self.call(*timer.split()[-3:])
+            self.assertEqual(marker.exists(), token == "first")
+
+    def test_duplicate_timer_failure_keeps_active_marker(self):
         self.call("arm", "gpu")
         self.call("settle", "gpu", "120")
-        self.assertTrue((self.state / "gpu-started").exists())
-        timer = (self.root / "timers").read_text()
-        self.assertIn("--on-active=120", timer)
-        self.assertTrue(timer.rstrip().endswith(f"{self.guard} clear gpu"), timer)
         self.call("settle", "gpu", "120", TIMER_RC="1")
-        self.assertFalse((self.state / "gpu-started").exists())
+        self.assertTrue((self.state / "gpu-started").exists())
+
+    def test_old_two_field_marker_still_counts_same_boot_once(self):
+        (self.state / "gpu-started").write_text("2 a\n")
+        self.call("check", "gpu")
+        self.call("arm", "gpu")
+        self.assertEqual((self.state / "gpu-started").read_text(), "2 a first\n")
 
     def test_clean_shutdown_is_not_a_crash(self):
         for name in ("gpu", "conn"):
@@ -128,8 +148,8 @@ class GuardTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.setUp()
                 self.assertEqual(self.script(name).returncode, 1)
-                self.assertEqual((self.root / "marks").read_text().splitlines()[0], "1 a")      # set while modules load
-                self.assertIn(f"clear {name}\n", (self.root / "timers").read_text())
+                self.assertEqual((self.root / "marks").read_text().splitlines()[0], "1 a first")      # set while modules load
+                self.assertIn(f"clear {name} first\n", (self.root / "timers").read_text())
 
     def test_every_script_skips_after_two_crashes(self):
         for name in self.SCRIPTS:

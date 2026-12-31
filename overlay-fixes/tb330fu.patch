@@ -575,10 +575,10 @@ index 68acc9c..13f4420 100755
  exit 0
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-guard b/rootfs/overlay/usr/libexec/tb330fu-guard
 new file mode 100755
-index 0000000..95204e3
+index 0000000..6e84ff6
 --- /dev/null
 +++ b/rootfs/overlay/usr/libexec/tb330fu-guard
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,66 @@
 +#!/bin/sh
 +# Crash guard of the scripts that load vendor modules (OTG, audio, GPU, connectivity, cpufreq, sensors and cameras).
 +#
@@ -589,7 +589,7 @@ index 0000000..95204e3
 +#   tb330fu-guard clear-all             the same for all; tb330fu-guard.service does it at every clean shutdown
 +#
 +# /var/lib/tb330fu/no-NAME        exists -> never start it
-+# /var/lib/tb330fu/NAME-started   "COUNT BOOT-ID": how many boots in a row, the one with this id included, ended without clear.
++# /var/lib/tb330fu/NAME-started   "COUNT BOOT-ID GENERATION": how many boots in a row, the one with this id included, ended without clear.
 +#                                 2 -> skip it for one boot, then try again. One alone is mostly a forced power-off, and a boot
 +#                                 without these scripts has no charging, no Wi-Fi or no sound.
 +D=/var/lib/tb330fu
@@ -598,11 +598,15 @@ index 0000000..95204e3
 +crashes() { # earlier boots that ended without clear
 +    [ -e "$MARK" ] || { echo 0; return; }
 +    n= id=
-+    read -r n id < "$MARK"
++    read -r n id generation < "$MARK"
 +    case "$n" in ''|*[!0-9]*) n=1 ;; esac       # an earlier version left an empty file
 +    [ "$id" != "$BOOT" ] || n=$((n - 1))        # this boot has not crashed
 +    echo "$n"
 +}
++# Serialize token checks and removal with re-arming, including clean shutdown.
++mkdir -p "$D" || exit 1
++exec 9< "$D"
++flock -x 9 || exit 1
 +case "$1:$#" in
 +    check:2)
 +        [ ! -e "$D/no-$2" ] || { echo "$D/no-$2 exists"; exit 1; }
@@ -614,13 +618,21 @@ index 0000000..95204e3
 +        exit 1
 +        ;;
 +    arm:2)
-+        mkdir -p "$D" && n=$(crashes) && echo "$((n + 1)) $BOOT" > "$MARK" && sync
++        read -r generation < /proc/sys/kernel/random/uuid && [ -n "$generation" ] &&
++            n=$(crashes) && echo "$((n + 1)) $BOOT $generation" > "$MARK" && sync
 +        ;;
 +    settle:3)
-+        systemd-run --quiet --no-block --unit="tb330fu-guard-$2" --on-active="$3" /usr/libexec/tb330fu-guard clear "$2" 2>/dev/null ||
-+            { rm -f "$MARK"; sync; }
++        [ -f "$MARK" ] && read -r n id generation < "$MARK" && [ "$id" = "$BOOT" ] && [ -n "$generation" ] || exit 0
++        exec 9<&-
++        # A duplicate timer may already be counting down. Keep its marker on failure.
++        systemd-run --quiet --no-block --unit="tb330fu-guard-$2-$generation" --on-active="$3" \
++            --timer-property=AccuracySec=1s /usr/libexec/tb330fu-guard clear "$2" "$generation" ||
++            echo "tb330fu-guard: could not schedule clear for $2" >&2
 +        ;;
-+    clear:2)
++    clear:2|clear:3)
++        if [ "$#" = 3 ]; then
++            [ -f "$MARK" ] && read -r n id generation < "$MARK" && [ -n "$3" ] && [ "$generation" = "$3" ] || exit 0
++        fi
 +        rm -f "$MARK"
 +        sync
 +        ;;

@@ -1,5 +1,5 @@
 diff --git a/extension.js b/extension.js
-index 4eb82a2..1582669 100644
+index 4eb82a2..1c8c12f 100644
 --- a/extension.js
 +++ b/extension.js
 @@ -83,6 +83,18 @@ let keycodes;
@@ -120,7 +120,7 @@ index 4eb82a2..1582669 100644
  
                      if (await fileExists(targetFile)) {
                          return true;
-@@ -528,25 +551,24 @@ export default class GjsOskExtension extends Extension {
+@@ -528,23 +551,24 @@ export default class GjsOskExtension extends Extension {
  
                  const initializeKeyboard = async () => {
                      const layoutId = KeyboardManager.getKeyboardManager().currentLayout?.id || "us";
@@ -131,20 +131,26 @@ index 4eb82a2..1582669 100644
 -                    ]);
 +                    const keycodesPath = keycodesFile(this, layoutId);
  
-                     keycodes = JSON.parse(new TextDecoder().decode(await loadFile(keycodesPath)));
-+                    if (token !== this._refreshToken || this.settings == null) {
+-                    keycodes = JSON.parse(new TextDecoder().decode(await loadFile(keycodesPath)));
+-                    if (layouts == null)
+-                        layouts = JSON.parse(new TextDecoder().decode(await loadFile(this.path + '/physicalLayouts.json')));
++                    const rawKeycodes = await loadFile(keycodesPath);
++                    if (token !== this._refreshToken || this.settings == null)
 +                        return;
++                    const nextKeycodes = JSON.parse(new TextDecoder().decode(rawKeycodes));
++                    if (layouts == null) {
++                        const rawLayouts = await loadFile(this.path + '/physicalLayouts.json');
++                        if (token !== this._refreshToken || this.settings == null)
++                            return;
++                        layouts = JSON.parse(new TextDecoder().decode(rawLayouts));
 +                    }
-                     if (layouts == null)
-                         layouts = JSON.parse(new TextDecoder().decode(await loadFile(this.path + '/physicalLayouts.json')));
++                    keycodes = nextKeycodes;
  
-+                    if (token !== this._refreshToken || this.settings == null) {
-+                        return;
-+                    }
-+
                      if (this.Keyboard) {
-                         this.Keyboard.destroy();
+-                        this.Keyboard.destroy();
++                        const oldKeyboard = this.Keyboard;
                          this.Keyboard = null;
++                        oldKeyboard.destroy();
                      }
  
 -                    if (this.settings == null) {
@@ -152,9 +158,7 @@ index 4eb82a2..1582669 100644
 -                    }
 -
                      function withErrorHandler(TargetClass, handler) {
-                         return new Proxy(TargetClass, {
-                             construct(Target, args) {
-@@ -575,21 +597,22 @@ export default class GjsOskExtension extends Extension {
+@@ -575,21 +599,26 @@ export default class GjsOskExtension extends Extension {
                      const SafeKeyboard = withErrorHandler(Keyboard, this.fail);
                      this.Keyboard = new SafeKeyboard(this.settings, this);
                      this.Keyboard.refresh = refresh;
@@ -162,14 +166,20 @@ index 4eb82a2..1582669 100644
 +                    this._hideStockKeyboard();
                      if (prevOpenState) {
                          this.Keyboard.open(null, true);
-                         this.openBit.set_boolean('keyboard-visible', true);
+-                        this.openBit.set_boolean('keyboard-visible', true);
++                        this.openBit?.set_boolean('keyboard-visible', true);
                      }
                  };
                  await extractKeycodes();
 +                if (token !== this._refreshToken || this.settings == null)
 +                    return;
                  await initializeKeyboard();
-             })().catch(this.fail)
+-            })().catch(this.fail)
++            })().catch(err => {
++                if (this.Keyboard == null)
++                    this._restoreStockKeyboard();
++                this.fail(err);
++            })
          }
          this.refresh = refresh;
          refresh()
@@ -180,7 +190,7 @@ index 4eb82a2..1582669 100644
          this._indicator = null;
          this.openInterval = null;
          if (this.settings.get_boolean("indicator-enabled")) {
-@@ -707,24 +730,54 @@ export default class GjsOskExtension extends Extension {
+@@ -707,24 +736,54 @@ export default class GjsOskExtension extends Extension {
          ];
      }
  
@@ -238,7 +248,7 @@ index 4eb82a2..1582669 100644
          setOskCompletion(false);
          this.settings.disconnect(this.settingsHandlers[0]);
          this.darkSchemeSettings.disconnect(this.settingsHandlers[1])
-@@ -732,7 +785,6 @@ export default class GjsOskExtension extends Extension {
+@@ -732,7 +791,6 @@ export default class GjsOskExtension extends Extension {
          this.settings = null;
          this.darkSchemeSettings = null;
          this.inputLanguageSettings = null;
@@ -246,7 +256,7 @@ index 4eb82a2..1582669 100644
          if (this.keyboardVisibilityHandler) {
              this.openBit.disconnect(this.keyboardVisibilityHandler);
              this.keyboardVisibilityHandler = null;
-@@ -743,20 +795,8 @@ export default class GjsOskExtension extends Extension {
+@@ -743,20 +801,8 @@ export default class GjsOskExtension extends Extension {
          }
          this.openBit = null;
          this._disconnectInput();
@@ -267,7 +277,7 @@ index 4eb82a2..1582669 100644
      }
  }
  
-@@ -775,7 +815,7 @@ class Keyboard extends Dialog {
+@@ -775,7 +821,7 @@ class Keyboard extends Dialog {
      _init(settings, extensionObject) {
          this.settingsOpenFunction = extensionObject.openPrefs
          this.extensionObject = extensionObject;
@@ -276,7 +286,7 @@ index 4eb82a2..1582669 100644
          this.settings = settings;
          this.customLayouts = extensionObject.customLayouts;
          let monitor = Main.layoutManager.monitors[currentMonitorId] ?? Main.layoutManager.primaryMonitor;
-@@ -944,61 +984,71 @@ class Keyboard extends Dialog {
+@@ -944,61 +990,70 @@ class Keyboard extends Dialog {
      }
  
      destroy() {
@@ -347,9 +357,6 @@ index 4eb82a2..1582669 100644
 +                Main.keyboard.setSuggestionsVisible = this._oldSetSuggestionsVisible
 +                delete Main.keyboard.visible;
 +            }
-+            if (this.inputDevice) {
-+                this.inputDevice = null;
-+            }
 +            if (this.suggestionTimeout !== null) {
 +                clearTimeout(this.suggestionTimeout);
 +                this.suggestionTimeout = null;
@@ -372,11 +379,13 @@ index 4eb82a2..1582669 100644
 +            }
 +            if (this.keyTimeout !== null) {
 +                clearTimeout(this.keyTimeout);
-+                if (typeof this.keyTimeoutFunc === 'function') {
-+                    this.keyTimeoutFunc();
-+                }
-+                this.keyTimeout = null;
-+                this.keyTimeoutFunc = null;
++                this.keyTimeoutFunc?.();
++            }
++            if (this.inputDevice) {
++                // A modifier pressed on its own has no release timeout yet.
++                while (this.mod.length)
++                    this.inputDevice.notify_key(Clutter.get_current_event_time() * 1000, this.mod.pop(), Clutter.KeyState.RELEASED);
++                this.inputDevice = null;
 +            }
 +            if (this.capsLockConnect && GObject.signal_handler_is_connected(this.keymap, this.capsLockConnect))
 +                this.keymap.disconnect(this.capsLockConnect);
@@ -402,7 +411,7 @@ index 4eb82a2..1582669 100644
          }
      }
  
-@@ -1067,7 +1117,7 @@ class Keyboard extends Dialog {
+@@ -1067,7 +1122,7 @@ class Keyboard extends Dialog {
              this.box.set_opacity(255);
              this.box.ease({
                  opacity: 200,
@@ -411,7 +420,7 @@ index 4eb82a2..1582669 100644
                  mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                  onComplete: () => { }
              });
-@@ -1098,7 +1148,7 @@ class Keyboard extends Dialog {
+@@ -1098,7 +1153,7 @@ class Keyboard extends Dialog {
                  this.box.set_opacity(200);
                  this.box.ease({
                      opacity: 255,
@@ -420,7 +429,7 @@ index 4eb82a2..1582669 100644
                      mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                      onComplete: () => { }
                  });
-@@ -1182,7 +1232,7 @@ class Keyboard extends Dialog {
+@@ -1182,7 +1237,7 @@ class Keyboard extends Dialog {
              }
              this.prevKeyFocus = global.stage.key_focus
              if (!this.inputDevice)
@@ -429,7 +438,7 @@ index 4eb82a2..1582669 100644
              this.state = State.OPENING
              setOskCompletion(this.showSuggestions && this.settings.get_boolean("typing-booster-on-osk"));
              this.show();
-@@ -1202,7 +1252,7 @@ class Keyboard extends Dialog {
+@@ -1202,7 +1257,7 @@ class Keyboard extends Dialog {
              }
              this.box.ease({
                  opacity: 255,
@@ -438,7 +447,7 @@ index 4eb82a2..1582669 100644
                  mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                  onComplete: () => {
                      if (this.stateTimeout !== null) {
-@@ -1215,7 +1265,7 @@ class Keyboard extends Dialog {
+@@ -1215,7 +1270,7 @@ class Keyboard extends Dialog {
              this.ease({
                  translation_x: posX + monitor.x,
                  translation_y: posY + monitor.y,
@@ -447,7 +456,7 @@ index 4eb82a2..1582669 100644
                  mode: Clutter.AnimationMode.EASE_OUT_QUAD
              })
              if (!this.settings.get_boolean("enable-drag") && this.nonDragBlocker !== null) {
-@@ -1239,26 +1289,39 @@ class Keyboard extends Dialog {
+@@ -1239,26 +1294,39 @@ class Keyboard extends Dialog {
          let posY = [this.settings.get_int("snap-spacing-px"), ((monitor.height * .5) - ((this.height * .5))), monitor.height - this.height - this.settings.get_int("snap-spacing-px")][Math.floor((this.settings.get_int("default-snap") / 3))];
          let mX = [-this.box.width, 0, this.box.width][(this.settings.get_int("default-snap") % 3)];
          let mY = [-this.box.height, 0, this.box.height][Math.floor((this.settings.get_int("default-snap") / 3))]
@@ -507,7 +516,7 @@ index 4eb82a2..1582669 100644
          if (!this.settings.get_boolean("enable-drag") && this.nonDragBlocker !== null) {
              Main.layoutManager.removeChrome(this.nonDragBlocker, {
                  affectsStruts: true,
-@@ -1572,6 +1635,20 @@ class Keyboard extends Dialog {
+@@ -1572,6 +1640,20 @@ class Keyboard extends Dialog {
          let r = 0;
          let c;
          const doAddKey = (keydef) => {
@@ -528,7 +537,7 @@ index 4eb82a2..1582669 100644
              const i = ("key" in keydef) ? keycodes[keydef.key] : ("split" in keydef) ? "split" : "empty space";
              if (i != null && typeof i !== 'string') {
                  if (i.layers.default == null) {
-@@ -1606,13 +1683,13 @@ class Keyboard extends Dialog {
+@@ -1606,13 +1688,13 @@ class Keyboard extends Dialog {
                  keyBtn.add_style_class_name('key')
                  keyBtn.char = i
                  if (i.code == 58) {
@@ -544,7 +553,7 @@ index 4eb82a2..1582669 100644
                      this.numLockConnect = this.keymap.connect("state-changed", (a, e) => {
                          this.setNumLock(keyBtn, this.keymap.get_num_lock_state())
                      })
-@@ -1942,7 +2019,7 @@ class Keyboard extends Dialog {
+@@ -1942,7 +2024,7 @@ class Keyboard extends Dialog {
                  item.ease({
                      scale_x: 1,
                      scale_y: 1,
@@ -553,7 +562,7 @@ index 4eb82a2..1582669 100644
                      mode: Clutter.AnimationMode.EASE_OUT_QUAD,
                      onComplete: () => { item.set_scale(1, 1); }
                  })
-@@ -2028,22 +2105,15 @@ class Keyboard extends Dialog {
+@@ -2028,34 +2110,29 @@ class Keyboard extends Dialog {
      }
      sendKey(keys) {
          try {
@@ -565,6 +574,8 @@ index 4eb82a2..1582669 100644
 +                this.keyTimeoutFunc?.();
              }
 -            this.keyInProgress = true;
++            if (!this.inputDevice)
++                return;
              let event_time = Clutter.get_current_event_time() * 1000;
              for (var i = 0; i < keys.length; i++) {
                  this.inputDevice.notify_key(event_time, keys[i], Clutter.KeyState.PRESSED);
@@ -580,7 +591,9 @@ index 4eb82a2..1582669 100644
              this.keyTimeoutFunc = () => {
                  const currKeys = keys
                  this.keyTimeout = null;
-@@ -2051,11 +2121,9 @@ class Keyboard extends Dialog {
+                 this.keyTimeoutFunc = null;
++                if (!this.inputDevice)
++                    return;
                  for (var j = currKeys.length - 1; j >= 0; j--) {
                      this.inputDevice.notify_key(event_time, currKeys[j], Clutter.KeyState.RELEASED);
                  }
@@ -590,6 +603,22 @@ index 4eb82a2..1582669 100644
          } catch (err) {
 -            this.keyInProgress = false;
              throw new Error("GJS-OSK: An unknown error occured. Please report this bug to the Issues page (https://github.com/Vishram1123/gjs-osk/issues):\n\n" + err + "\n\nKeys Pressed: " + keys);
+         }
+     }
+@@ -2145,13 +2222,13 @@ class Keyboard extends Dialog {
+             const btnIdx = this.modBtns.indexOf(button);
+             if (btnIdx >= 0)
+                 this.modBtns.splice(btnIdx, 1);
+-            this.inputDevice.notify_key(Clutter.get_current_event_time() * 1000, button.char.code, Clutter.KeyState.RELEASED);
++            this.inputDevice?.notify_key(Clutter.get_current_event_time() * 1000, button.char.code, Clutter.KeyState.RELEASED);
+             this.sendKey([button.char.code])
+         } else {
+             if (!(button.char.code == 42) && !(button.char.code == 54))
+                 button.add_style_class_name("selected");
+             this.mod.push(button.char.code);
+             this.modBtns.push(button);
+-            this.inputDevice.notify_key(Clutter.get_current_event_time() * 1000, button.char.code, Clutter.KeyState.PRESSED);
++            this.inputDevice?.notify_key(Clutter.get_current_event_time() * 1000, button.char.code, Clutter.KeyState.PRESSED);
          }
      }
 diff --git a/physicalLayouts.json b/physicalLayouts.json

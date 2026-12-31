@@ -3,6 +3,7 @@ import configparser
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -161,6 +162,13 @@ class ProLayerTest(unittest.TestCase):
         self.assertEqual([p.name for p in osk.rglob("*") if p.suffix in (".orig", ".rej")], [])
         for path in [osk, *osk.rglob("*")]:
             self.assertEqual(path.stat().st_mode & 0o777, 0o755 if path.is_dir() else 0o644, path)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for the offline OSK lifecycle tests")
+    def test_osk_lifecycle(self):
+        self.step("unpack_gjs_osk")
+        result = subprocess.run(["node", Path(__file__).with_name("test-osk.cjs"), self.root / self.OSK / "extension.js"],
+                                text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_osk_with_another_checksum_is_refused(self):
         copy = self.root / "project"

@@ -97,9 +97,12 @@ echo x >> {self.root}/slept
         self.assertIn("sensorHub", result.stderr)
         self.assertIn("clear hw-extras", (self.root / "timer").read_text())
 
-    def test_marker_does_not_outlive_a_missing_timer(self):
-        self.assertEqual(self.run_script(TIMER_RC="1").returncode, 0)
-        self.assertFalse(self.marker.exists())
+    def test_marker_stays_and_is_reported_when_the_timer_cannot_start(self):
+        # The timer of an earlier settle may still be running; a clean shutdown removes the marker in any case.
+        result = self.run_script(TIMER_RC="1")
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(self.marker.exists())
+        self.assertIn("could not schedule clear for hw-extras", result.stderr)
 
     def test_camera_nodes_may_come_late(self):
         (self.root / "dev/video10").touch()

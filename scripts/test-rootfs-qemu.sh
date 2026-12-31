@@ -315,6 +315,14 @@ for tool in iptables-legacy ip6tables-legacy iptables-legacy-restore ip6tables-l
 done
 [[ "$(tb330xu-ssh-wifi status)" == *'over USB only'* ]] || fail 'the image opens SSH on Wi-Fi'
 # END SSH
+# BEGIN BLUETOOTH
+# BlueZ allows pairing while an agent is there to ask the user (Bluetooth in GNOME Settings), and only then.
+[[ -x /usr/libexec/bluetooth/bluetoothd ]] || fail 'missing BlueZ'
+if grep -rqsE 'bluetoothctl.*pairable (on|yes)' /etc/systemd/system /usr/lib/systemd/system /usr/libexec/tb330*; then
+    fail 'something keeps the Bluetooth adapter pairable'
+fi
+if grep -qsE '^[[:space:]]*AlwaysPairable[[:space:]]*=[[:space:]]*true' /etc/bluetooth/main.conf; then fail 'Bluetooth is always pairable'; fi
+# END BLUETOOTH
 compgen -G '/etc/systemd/zram-generator.conf.d/*.conf' >/dev/null ||
     [[ -s /etc/systemd/zram-generator.conf || -s /etc/default/zramswap ||
        -s /etc/systemd/system/tb330fu-zram.service ]] || fail 'missing ZRAM config'

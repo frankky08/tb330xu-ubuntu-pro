@@ -1,3 +1,16 @@
+diff --git a/docs/05-connectivity-usb.md b/docs/05-connectivity-usb.md
+index 67e6177..05b29e1 100644
+--- a/docs/05-connectivity-usb.md
++++ b/docs/05-connectivity-usb.md
+@@ -11,7 +11,7 @@
+ 4. **Wi‑Fi**：`wmt_chrdev_wifi` + `wlan_drv_gen4m_6768`；**先**把 NVRAM 以 `WR-BUF:NVRAM` 写进 `/dev/wmtWifi`（`tb330fu-wlan-nvram`），**再**只 `echo 1 > /dev/wmtWifi` 一次。
+    失败后重复 `echo 1`，或在失败状态下再上电，会让整机 panic。regdom 取 `/etc/tb330fu/country`（默认 CN）。需要 `wpasupplicant` 与 `wireless-regdb`。
+ 5. **蓝牙**：内核没有 `HCI_VHCI`，`tb330fu-btd` 把 `/dev/stpbt` 桥接到一个 pty，再 `btattach -P h4`（得到 `hci0`）。控制器不支持 `Read Sync Train Parameters`（0x0c77），由 btd 本地应答；每次 Reset 后用厂商命令 `0xFC1A` 写回出厂 BD 地址。
+-   `bluetooth.service` 靠 `tb330fu-btd.service` 的 `ExecStartPost` 启动（它的 `ConditionPathIsDirectory` 否则不满足）。`bluetooth.service.d/tb330fu.conf` 在启动后执行 `bluetoothctl pairable on`（适配器开机后出现过“不可配对”）。
++   `bluetooth.service` 靠 `tb330fu-btd.service` 的 `ExecStartPost` 启动（它的 `ConditionPathIsDirectory` 否则不满足）。适配器平时不可配对：BlueZ 只在有配对代理时才允许配对，例如打开 GNOME 设置的蓝牙页面时。
+    **LE 命令位图补丁**：固件对 `Read Local Supported Commands` 的回复里，第 25–28 字节（所有传统 LE 命令位）全是 0——尽管这些命令它都实现了（用 `hcitool` 探过：accept list 大小 64、支持的状态、LE Rand 都有应答）。Linux 按这张位图生成 LE 事件掩码，
+    于是 `LE Read Remote Features Complete`、`LE Connection Update Complete` 被屏蔽：新连接永远走不出配置阶段，没有任何 L2CAP/SMP 数据发出，配对必然超时。`tb330fu-btd` 转发这条回复时把这些位补上（脚本里的 `LE_COMMAND_BITS`）。
+    **HCI 抓包（调试用）**：把 `tb330fu-btd.service.d/trace.conf.example` 复制成 `trace.conf`，桥接程序就把经过它的每个 HCI 包按 btsnoop 格式记到 `/var/log/tb330fu/btd.snoop`（上限 32 MiB，`btmon -r` 或 Wireshark 读；这个内核的 monitor 通道里看不到 HCI 帧，单用 `btmon` 没有用）。
 diff --git a/rootfs/build-rootfs.sh b/rootfs/build-rootfs.sh
 index e9bf293..7315414 100755
 --- a/rootfs/build-rootfs.sh
@@ -281,6 +294,15 @@ index 62041cc..0000000
 @@ -1,2 +0,0 @@
 -# no user namespaces in the gda kernel: bubblewrap based sandboxes (WebKitGTK, thumbnailers) cannot start
 -WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+diff --git a/rootfs/overlay/etc/systemd/system/bluetooth.service.d/tb330fu.conf b/rootfs/overlay/etc/systemd/system/bluetooth.service.d/tb330fu.conf
+deleted file mode 100644
+index 6791948..0000000
+--- a/rootfs/overlay/etc/systemd/system/bluetooth.service.d/tb330fu.conf
++++ /dev/null
+@@ -1,3 +0,0 @@
+-[Service]
+-# the adapter came up "not pairable" (Pairable: no, no "bondable" in the controller settings) after a boot; pairing from the desktop needs it on
+-ExecStartPost=-/bin/sh -c 'sleep 3; /usr/bin/bluetoothctl pairable on >/dev/null 2>&1'
 diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service b/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service
 index e16a8cb..81aa400 100644
 --- a/rootfs/overlay/etc/systemd/system/tb330fu-cpufreq.service

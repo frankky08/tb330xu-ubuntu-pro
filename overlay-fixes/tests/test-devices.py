@@ -154,6 +154,12 @@ class DevicesTest(unittest.TestCase):
         self.assertIn("rfcomm.ko failed", output)
         self.assertIn("start --no-block tb330fu-btd.service", order)
 
+    def test_nothing_keeps_the_adapter_pairable(self):
+        # BlueZ accepts pairing while a program that can ask the user is there, such as Bluetooth in GNOME Settings.
+        for path in (FU / "rootfs/overlay").rglob("*"):
+            if path.is_file():
+                self.assertNotIn(b"pairable on", path.read_bytes(), path)
+
     def test_loaded_modules_are_collected(self):
         listed = (FU / "rootfs/vendor/conn-modules.list").read_text().split()
         order, _ = self.connect()

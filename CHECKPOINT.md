@@ -64,6 +64,9 @@
 - **Bluetooth ไม่เปิดให้จับคู่ตลอดเวลา:** เอา `bluetoothctl pairable on` หลังบูตออก BlueZ 5.72 เปิด `Pairable` เองเมื่อมี agent ลงทะเบียน (หน้า Bluetooth ใน Settings ทำข้อนี้) และปิดเมื่อ agent ตัวสุดท้ายออก (`adapter_set_io_capability()` ใน `src/adapter.c`) ตรวจจากซอร์สเท่านั้น **ต้องลองจับคู่จริงบนแท็บเล็ต**
 - **SD offload ยังไม่ผ่านการทดสอบฮาร์ดแวร์:** ช่อง MicroSD `11240000.mmc` ยังติด `block_bad_card = 1` ผลทดสอบทั้งหมดของ `tb330xu-sd-ssd` มาจากเทสต์ใน namespace และ QEMU เท่านั้น ต้องทดสอบ mount, `offload`, `restore` และดึงการ์ดบนแท็บเล็ตก่อนใช้กับข้อมูลจริง
 - **รันโปรแกรมจากการ์ดได้เฉพาะ `steam` กับ `fex`:** การ์ดทุกชนิด mount แบบ `nosuid,nodev,noexec` bind mount ของ `steam`/`fex` เป็น `nosuid,nodev` และเปิด `exec` ส่วน `projects` เป็น `noexec` เครื่องมืออ่าน flag จริงหลัง mount ทุกครั้ง ถ้าไม่ครบจะถอดออก
+- **ไม่มี lazy unmount แล้ว:** การ์ดที่ยังมีโปรแกรมใช้อยู่จะค้าง mount ไว้ และเครื่องมือบอกชื่อโปรแกรมกับ pid แล้วลองใหม่ถึงวินาทีที่ 12 (ต่ำกว่า `TimeoutStopSec=15`) การ์ดใบใหม่ mount ไม่ได้จนกว่าใบเก่าจะถูกปล่อย
+- **ไฟดับหรือถูกตัดกลางทาง:** บันทึก `/run/tb330xu-sd.mount` ก่อน mount, ตัวที่ถือ lock ปล่อยการ์ดที่ถูกดึงออกเองตอนจบ, `ensure_idle` เห็นไฟล์ที่ถูก map ไว้ และ `tb330xu-sd-recover.service` นำโฟลเดอร์กลับก่อนหน้า login เมื่อ `backup/` หรือ `staging/` ไม่ว่าง
+- **ลองกับ kernel ที่แฟลชไว้ใน QEMU แล้ว** ด้วยการ์ดจำลอง (loop device, ext4): flag ทุก mount, โปรแกรมค้างบนการ์ด, `offload`/`restore` และตัดการทำงานสองจุดระหว่าง `offload`
 
 ## File Map
 

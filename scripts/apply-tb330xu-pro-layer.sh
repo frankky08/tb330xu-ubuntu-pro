@@ -607,7 +607,8 @@ configure_system() {
     # zram-generator is the single owner of zram0; the upstream shell service would configure it a second time.
     mask_unit tb330fu-zram.service
 
-    systemctl --root="$R" enable earlyoom.service fstrim.timer tb330xu-ssh-firewall.service
+    systemctl --root="$R" enable earlyoom.service fstrim.timer tb330xu-ssh-firewall.service \
+        tb330xu-sd-recover.service
     if [[ -e $R/usr/lib/systemd/system/NetworkManager.service || -e $R/lib/systemd/system/NetworkManager.service ]]; then
         systemctl --root="$R" enable NetworkManager.service
     fi

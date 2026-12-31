@@ -360,7 +360,9 @@ done
 command -v earlyoom >/dev/null || fail 'missing earlyoom'
 systemctl --root=/ is-enabled --quiet earlyoom.service || fail 'earlyoom is not enabled'
 
+systemctl --root=/ is-enabled --quiet tb330xu-sd-recover.service || fail 'interrupted SD moves are not finished at boot'
 sd=/etc/systemd/system/tb330xu-sdcard@.service
+grep -Fxq 'ExecStop=/usr/local/sbin/tb330xu-sd-ssd unmount --service' "$sd" || fail 'unexpected ExecStop in the SD unit'
 rules=/etc/udev/rules.d/99-tb330xu-sdcard.rules
 grep -Eq '^[^#]*SYSTEMD_WANTS.*tb330xu-sdcard@%k\.service' "$rules" || fail 'SD udev activation missing'
 if [[ -e /etc/fstab || -L /etc/fstab ]]; then
@@ -712,7 +714,10 @@ grep -Fq '[zstd]' /sys/block/zram0/comp_algorithm
 test -s /etc/sysctl.d/99-tb330xu-perf.conf
 test -s /etc/udev/rules.d/99-tb330xu-sdcard.rules
 test -x /usr/local/sbin/tb330xu-sd-ssd
-systemd-analyze --man=no --generators=no --recursive-errors=no verify /etc/systemd/system/tb330xu-sdcard@.service
+systemd-analyze --man=no --generators=no --recursive-errors=no verify /etc/systemd/system/tb330xu-sdcard@.service \
+    /etc/systemd/system/tb330xu-sd-recover.service /etc/systemd/system/tb330xu-ssh-firewall.service
+# Nothing was interrupted in a new image, so the recovery must have been skipped.
+[[ "$(systemctl show -p ConditionResult --value tb330xu-sd-recover.service)" == no ]] || { echo 'SD recovery ran without work'; exit 1; }
 failed=$(systemctl --failed --plain --no-legend)
 [[ -z "$failed" ]] || { echo "$failed"; exit 1; }
 GUEST

@@ -178,6 +178,99 @@ offload_dir {target} "$(target_dirs {target})" """, expected=1)
                 self.assertIn("no data was lost", out)
                 self.assertIn("without the flags", out)
 
+    # "hold" starts a program that keeps something on the card in use.
+    HOLD = """
+RELEASE_BY=1
+hold() { ( cd "$MNT" && exec sleep 5 > /dev/null 2>&1 ) & sleep 0.2; }
+"""
+
+    def test_busy_card_stays_mounted_and_names_the_program(self):
+        out = self.bash(self.MOUNTABLE + self.HOLD + """
+cmd_mount /dev/card; hold; touch "$R/pulled"
+( cmd_unmount ) && exit 9
+[[ -n $(mount_at "$MNT") && -s $RUNSTATE ]]
+kill $!; wait $! || true
+cmd_unmount
+[[ ! -e $RUNSTATE ]]""")
+        self.assertRegex(out, r"mnt is still in use by sleep \(pid \d+\)")
+        self.assertIn("MOUNTED=0", out)
+
+    def test_release_waits_for_a_program_that_ends(self):
+        out = self.bash(self.MOUNTABLE + self.HOLD + """
+cmd_mount /dev/card; hold; ( sleep 0.7; kill $! ) &
+RELEASE_BY=5; cmd_unmount""")
+        self.assertIn("sleep (pid", out)
+        self.assertIn("MOUNTED=0", out)
+
+    def test_new_card_waits_for_the_pulled_one(self):
+        out = self.bash(self.MOUNTABLE + self.HOLD + """
+cmd_mount /dev/card; hold; touch "$R/pulled"
+( cmd_mount /dev/card ) && exit 9
+kill $!; wait $! || true
+cmd_mount /dev/card""")
+        self.assertIn("still in use by sleep", out)
+        self.assertIn("MOUNTED=1", out)
+
+    def test_lazy_unmount_is_gone(self):
+        self.assertIn("unknown option --lazy", self.bash("cmd_unmount --lazy", expected=1))
+        self.assertNotIn("umount -l", TOOL.read_text())
+
+    def test_mapped_file_counts_as_in_use(self):
+        out = self.bash("""
+python3 -c 'import mmap, os, sys, time
+fd = os.open(sys.argv[1], os.O_RDONLY); area = mmap.mmap(fd, 0, prot=mmap.PROT_READ); os.closerange(3, 20); print(flush=True); time.sleep(5)' "$SRC/thesis" > "$R/ready" 2> /dev/null &
+while [[ ! -s $R/ready ]]; do sleep 0.1; done
+( ensure_idle "$SRC" ) && { kill $!; exit 9; }
+kill $!; wait $! || true
+ensure_idle "$SRC" """)
+        self.assertRegex(out, r"home/Projects is in use by python3\S* \(pid \d+\)")
+
+    def test_mount_that_was_cut_off_is_still_ours(self):
+        out = self.bash(self.MOUNTABLE + """
+wrap has_flags
+( has_flags() { kill -KILL $BASHPID; }; cmd_mount /dev/card ) || true
+[[ -n $(mount_at "$MNT") ]]
+cmd_unmount""")
+        self.assertIn("card released", out)
+        self.assertIn("MOUNTED=0", out)
+
+    def test_mount_that_was_cut_off_is_taken_over(self):
+        self.bash(self.MOUNTABLE + """
+( has_flags() { kill -KILL $BASHPID; }; cmd_mount /dev/card ) || true
+cmd_mount /dev/card
+read -r id _ < "$RUNSTATE"; [[ $(mount_at "$MNT") == "$id "* ]]""")
+
+    MAIN = """
+LOCK=$R/lock; resolve_user() { :; }; load_card() { read -r CARD_ID CARD_MM _ <<< "$(mount_at "$MNT")"; }
+same_card() { [[ ! -e $R/pulled && -n $(mount_at "$MNT") ]]; }
+"""
+
+    def test_offload_releases_a_card_that_was_pulled_out(self):
+        out = self.bash(self.MOUNTABLE + self.MAIN + """
+main mount /dev/card
+wrap transfer
+transfer() { touch "$R/pulled"; return 1; }
+main offload projects""", expected=1)
+        self.assertIn("card released", out)
+        self.assertIn("MOUNTED=0", out)
+        self.assertIn("HAS=home/Projects/thesis", out)
+
+    def test_offload_leaves_a_present_card_mounted(self):
+        out = self.bash(self.MOUNTABLE + self.MAIN + """
+main mount /dev/card
+transfer() { return 1; }
+main offload projects""", expected=1)
+        self.assertIn("MOUNTED=1", out)
+
+    def test_boot_finishes_an_interrupted_move_before_the_login_screen(self):
+        unit = (TOOL.parents[3] / "etc/systemd/system/tb330xu-sd-recover.service").read_text().splitlines()
+        for line in ("ConditionDirectoryNotEmpty=|/var/lib/tb330xu/backup", "ConditionDirectoryNotEmpty=|/var/lib/tb330xu/staging",
+                     "Before=display-manager.service", "ExecStart=/usr/local/sbin/tb330xu-sd-ssd recover", "TimeoutStartSec=20"):
+            self.assertIn(line, unit)
+        card = (TOOL.parents[3] / "etc/systemd/system/tb330xu-sdcard@.service").read_text().splitlines()
+        self.assertIn("After=dev-%i.device local-fs.target tb330xu-sd-recover.service", card)
+        self.assertIn("ExecStop=/usr/local/sbin/tb330xu-sd-ssd unmount --service", card)
+
     def test_programs_of_flatpak_stay_on_internal_storage(self):
         out = self.bash("""
 load_card() { die "asked for the card"; }

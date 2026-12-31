@@ -3,7 +3,7 @@
 [Unit]
 Description=TB330XU MicroSD mount (%I)
 BindsTo=dev-%i.device
-After=dev-%i.device local-fs.target
+After=dev-%i.device local-fs.target tb330xu-sd-recover.service
 
 [Service]
 Type=oneshot
@@ -12,4 +12,4 @@ TimeoutStartSec=15
 TimeoutStopSec=15
 ExecStart=/usr/local/sbin/tb330xu-sd-ssd mount /dev/%I
 # --service: release the card only if this activation mounted it, never a card inserted since.
-ExecStop=/usr/local/sbin/tb330xu-sd-ssd unmount --lazy --service
+ExecStop=/usr/local/sbin/tb330xu-sd-ssd unmount --service

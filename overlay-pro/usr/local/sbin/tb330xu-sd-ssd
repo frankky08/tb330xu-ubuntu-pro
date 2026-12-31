@@ -19,6 +19,7 @@ WORK=/var/lib/tb330xu                   # backup/ and staging/ of a running offl
 RUNSTATE=/run/tb330xu-sd.mount          # mount-id maj:min fs-uuid cid owner of the mount made by this tool
 LOCK=/run/tb330xu-sd.lock
 LOCK_WAIT=10                            # below TimeoutStartSec of tb330xu-sdcard@.service
+RELEASE_BY=12                           # stop retrying a busy card this many seconds after the start, below TimeoutStopSec
 CTRL=11240000
 SYSBLOCK=/sys/class/block
 SYSDEV=/sys/dev/block
@@ -42,7 +43,7 @@ usage() {
 Usage: tb330xu-sd-ssd <command>
   status                          show card, mount and offloaded folders
   mount [DEVICE]                  mount the card on $MNT
-  unmount [--lazy]                release offloaded folders and the card
+  unmount                         release offloaded folders and the card
   format-ext4 --yes-destroy-data  ERASE the card and create one ext4 partition
   offload <target>                move data to the card (ext4 only)
   restore <target>                move it back to internal storage
@@ -189,12 +190,48 @@ has_flags() { # mount id, options separated by commas
 
 one_line() { [[ -n $1 && $1 != *$'\n'* ]]; }
 
-release() { # line from mount_at, umount options...: unmounts only if that same mount is still there
-    local want=$1 now
-    shift
-    now=$(mount_at "${want##* }") || return 1
-    [[ $now == "$want" ]] || return 1
-    umount "$@" -- "${want##* }"
+release() { # line from mount_at: unmounts only if that same mount is still there
+    local now
+    now=$(mount_at "${1##* }") || return 1
+    [[ $now == "$1" ]] || return 1
+    umount -- "${1##* }"
+}
+
+# The programs that use something below a directory, as "name (pid N), name (pid N)". Empty when there is none. Fails
+# when the processes cannot be listed.
+users_of() { # directory
+    local links pids pid name out=""
+    # Processes end while they are listed, so find and grep may fail; this shell itself is always in the list.
+    links=$(command find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/root "$PROC"/[0-9]*/exe "$PROC"/[0-9]*/fd \
+        -maxdepth 1 -type l -printf '%p\t%l\n' 2>/dev/null) || true
+    [[ -n $links ]] || return 1
+    pids=$(awk -F'\t' -v d="$1" '$2 == d || index($2, d "/") == 1 {print $1}' <<< "$links") || return 1
+    # A mapped file stays in use after it was closed; libraries and programs are mapped this way.
+    pids+=$'\n'$(command grep -lF -- " $1/" "$PROC"/[0-9]*/maps 2>/dev/null) || true
+    pids=$(awk -v n="${#PROC}" 'NF {split(substr($0, n + 2), part, "/"); print part[1]}' <<< "$pids" | sort -nu) || return 1
+    for pid in $pids; do
+        name=$(cat -- "$PROC/$pid/comm" 2>/dev/null) || continue
+        out+="${out:+, }$name (pid $pid)"
+    done
+    printf '%s' "$out"
+}
+
+# Unmounts a line from mount_at. While programs use it, name them and try again for a few seconds. There is no lazy
+# unmount: it would hide a card that is still written to, and the next card could be mounted over it.
+free_mount() { # line from mount_at
+    local target=${1##* } until=$((SECONDS + 2)) now err users told=""
+    ((until > RELEASE_BY)) || until=$RELEASE_BY
+    while :; do
+        now=$(mount_at "$target") || die "cannot read the mount table"
+        [[ -n $now ]] || return 0
+        [[ $now == "$1" ]] || die "$target holds another mount now; not touching it"
+        if err=$(umount -- "$target" 2>&1); then return 0; fi
+        users=$(users_of "$target") || users=""
+        ((SECONDS < until)) || break
+        if [[ -n $users && $users != "$told" ]]; then warn "$target is in use by $users; trying again"; told=$users; fi
+        sleep 0.5
+    done
+    die "$target is still in use by ${users:-something that is not a program ($err)}. Close it, then run: sudo tb330xu-sd-ssd unmount"
 }
 
 # Fails when the device of any mount cannot be determined: a mount that is skipped here counts as "not mounted" for
@@ -257,7 +294,8 @@ our_mount() { # line from mount_at
     read -r id mm root target <<< "$1"
     [[ $root == / ]] || return 1
     [[ -f $RUNSTATE ]] && read -r rid rmm ruuid rcid _ < "$RUNSTATE" || return 1
-    [[ -n $rid && $id == "$rid" && $mm == "$rmm" ]] || return 1
+    # "pending": the tool was stopped between mounting and writing down the mount id
+    [[ $rid == "$id" || $rid == pending ]] && [[ $mm == "$rmm" ]] || return 1
     case $(card_state "$mm" "$ruuid" "$rcid") in
         same | gone) return 0 ;;
         unknown) warn "the card in $MNT cannot be verified (unreadable?); it is released once it is pulled out" ;;
@@ -497,7 +535,7 @@ secure_card() { # ext4: root keeps the top of the card, the user gets data/
 
 # A mount without $RUNSTATE belongs to nobody: unmount would refuse it and the card could not be used until a reboot.
 undo_mount() { # reason
-    if umount -- "$MNT"; then die "$1; not mounted"; else die "$1; $MNT is still mounted, run: sudo umount $MNT"; fi
+    if umount -- "$MNT"; then rm -f -- "$RUNSTATE"; die "$1; not mounted"; else die "$1; $MNT is still mounted, run: sudo umount $MNT"; fi
 }
 
 cmd_mount() {
@@ -522,13 +560,15 @@ cmd_mount() {
         read -r id cur root rest <<< "$line"
         if dev_gone "$cur"; then
             note "releasing a card that was pulled out"
-            cmd_unmount --lazy
+            cmd_unmount
             line=""
         fi
     fi
     if [[ -z $line ]]; then
         prepare_mountpoint
-        mount -t "$type" -o "$opts" -- "$dev" "$MNT"
+        # Written before the mount exists: whatever stops this process, the next run knows whose mount it is.
+        write_runstate pending "$mm" "${uuid:--}" "$cid" "$(service_id)" || die "cannot write $RUNSTATE"
+        mount -t "$type" -o "$opts" -- "$dev" "$MNT" || { rm -f -- "$RUNSTATE"; die "cannot mount $dev"; }
         line=$(mount_at "$MNT") || undo_mount "cannot read the mount table"
         read -r id cur root rest <<< "$line"
         one_line "$line" && [[ $cur == "$mm" && $root == / ]] || undo_mount "$MNT does not show $dev after mounting"
@@ -538,8 +578,9 @@ cmd_mount() {
     else
         one_line "$line" && [[ $cur == "$mm" && $root == / ]] || die "$MNT already holds another filesystem"
         our_mount "$line" || die "$MNT was not mounted by this tool; unmount it first"
+        has_flags "$id" nosuid,nodev,noexec || die "$MNT lacks nosuid,nodev,noexec; unmount it first"
         # The unit takes over a mount made on the command line, so that pulling the card releases it.
-        if [[ $(service_id) != - ]]; then
+        if [[ $(service_id) != - || $(cut -d' ' -f1 "$RUNSTATE") == pending ]]; then
             write_runstate "$id" "$mm" "${uuid:--}" "$cid" "$(service_id)" || die "cannot write $RUNSTATE"
         fi
     fi
@@ -556,10 +597,8 @@ cmd_mount() {
 cmd_unmount() {
     need_root
     local all recs line mm root rest t u src rel ino id target arg owner uuid cid state binds="" service=""
-    local lazy=()
     for arg in "$@"; do
         case $arg in
-            --lazy) lazy=(-l) ;;
             --service) service=$(service_id) ;;
             *) die "unknown option $arg" ;;
         esac
@@ -605,17 +644,17 @@ cmd_unmount() {
     fi
     while read -r id mm root target; do
         [[ -n $id ]] || continue
-        release "$id $mm $root $target" "${lazy[@]}" || die "$target is busy: close the programs using it"
+        free_mount "$id $mm $root $target"
     done <<< "$binds"
     if [[ -n $line ]]; then
-        release "$line" "${lazy[@]}" || die "$MNT is busy: close the programs using it"
+        free_mount "$line"
         note "card released"
     fi
     rm -f -- "$RUNSTATE"
 }
 
 cmd_status() {
-    local dev type uuid line recs t u src rel ino state d b
+    local dev type uuid line recs t u src rel ino state d b mm rest
     if dev=$(card_fs_dev); then
         type=$(probe TYPE "$dev") || type="unknown (needs sudo)"
         uuid=$(probe UUID "$dev") || uuid="unknown (needs sudo)"
@@ -626,7 +665,8 @@ cmd_status() {
     if ! line=$(mount_at "$MNT"); then
         warn "$MNT: mount state unknown (findmnt failed)"
     elif [[ -n $line ]]; then
-        df -h "$MNT"
+        read -r b mm rest <<< "$line"
+        if dev_gone "$mm"; then warn "$MNT: the card was pulled out while in use by $(users_of "$MNT")"; else df -h "$MNT"; fi
     else
         note "$MNT: not mounted"
     fi
@@ -726,7 +766,7 @@ cmd_format() {
     cmd_unmount
     lines=$(disk_mounts "$name") || die "cannot determine what is mounted from $name; nothing changed"
     while IFS= read -r line; do
-        [[ -z $line ]] || release "$line" || die "${line##* } is busy; nothing changed"
+        [[ -z $line ]] || free_mount "$line"
     done <<< "$lines"
     still_free "$name" "$ident"
     wipefs -a "$disk"
@@ -748,15 +788,11 @@ cmd_format() {
 # ---------------------------------------------------------------- offload / restore
 
 ensure_idle() { # refuse to move a directory that is in use
-    local dir=$1 all links user
+    local dir=$1 all users
     all=$(mounts) || die "cannot read the mount table"
     if awk -v d="$dir/" 'index($4, d) == 1 {f = 1} END {exit !f}' <<< "$all"; then die "something is mounted below $dir; stop it first"; fi
-    # Processes end while they are listed, so find may fail; this shell itself is always in the list.
-    links=$(command find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/root "$PROC"/[0-9]*/exe "$PROC"/[0-9]*/fd \
-        -maxdepth 1 -type l -printf '%p\t%l\n' 2>/dev/null) || true
-    [[ -n $links ]] || die "cannot list running processes"
-    user=$(awk -F'\t' -v d="$dir" '$2 == d || index($2, d "/") == 1 {print $1; exit}' <<< "$links")
-    [[ -z $user ]] || die "$dir is in use (${user#"$PROC"/}); close the program first"
+    users=$(users_of "$dir") || die "cannot list running processes"
+    [[ -z $users ]] || die "$dir is in use by $users; close it first"
 }
 
 need_free() { # source, destination directory
@@ -842,6 +878,7 @@ rollback() {
             if ! original_is_back; then
                 echo "tb330xu-sd-ssd: $RB_TARGET stopped; $RB_SRC is not the original folder any more." \
                     "The copy on the card may be the only one and was kept: $MNT/$RB_PARTIAL" >&2
+                release_pulled
                 exit "$rc"
             fi
             if same_card && card_dir "$RB_PARTIAL"; then rm -rf --one-file-system -- "${MNT:?}/$RB_PARTIAL"; fi
@@ -850,14 +887,25 @@ rollback() {
     else
         echo "tb330xu-sd-ssd: $RB_TARGET stopped; the data is on the card or in $WORK. Run: sudo tb330xu-sd-ssd recover" >&2
     fi
+    release_pulled
     exit "$rc"
 }
+
+# The unit gives up waiting for the lock after LOCK_WAIT seconds. If the card was pulled out while an offload held the
+# lock, nobody else releases it any more.
+release_pulled() {
+    local id mm rest
+    [[ -f $RUNSTATE ]] && read -r id mm rest < "$RUNSTATE" && dev_gone "$mm" || return 0
+    cd /
+    (cmd_unmount) || true
+}
+
 arm_rollback() { # what, source [, unfinished copy on the card, folder_id of the source]
     RB_TARGET=$1 RB_SRC=$2 RB_PARTIAL=${3:-} RB_ID=${4:-}
     trap rollback EXIT
     trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
 }
-disarm_rollback() { trap - EXIT INT TERM HUP; RB_TARGET="" RB_SRC="" RB_PARTIAL="" RB_ID=""; }
+disarm_rollback() { trap release_pulled EXIT; trap - INT TERM HUP; RB_TARGET="" RB_SRC="" RB_PARTIAL="" RB_ID=""; }
 
 offload_dir() { # target source
     local t=$1 src=$2 name=${2##*/} rel dst kind backup rec ino id
@@ -995,6 +1043,7 @@ main() {
             [[ $cmd == unmount ]] || resolve_user
             exec 9> "$LOCK"
             flock -w "$LOCK_WAIT" 9 || die "another tb330xu-sd-ssd is running"
+            [[ $cmd == mount || $cmd == unmount ]] || trap release_pulled EXIT
             case $cmd in
                 mount) cmd_mount "$@" ;;
                 unmount) cmd_unmount "$@" ;;

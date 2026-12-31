@@ -1,0 +1,17 @@
+# A power loss during "tb330xu-sd-ssd offload" or "restore" can leave the only copy of ~/Projects or the Steam folder in
+# /var/lib/tb330xu. This puts it back before anybody logs in. Ordering only: a failure never keeps the login screen away.
+[Unit]
+Description=TB330XU: finish an interrupted MicroSD offload or restore
+ConditionDirectoryNotEmpty=|/var/lib/tb330xu/backup
+ConditionDirectoryNotEmpty=|/var/lib/tb330xu/staging
+After=local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/tb330xu-sd-ssd recover
+# Putting a folder back is one rename. Only deleting leftovers can take longer, and that may go on at the next boot.
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

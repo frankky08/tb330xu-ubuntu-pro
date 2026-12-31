@@ -12,7 +12,7 @@ index 67e6177..05b29e1 100644
     于是 `LE Read Remote Features Complete`、`LE Connection Update Complete` 被屏蔽：新连接永远走不出配置阶段，没有任何 L2CAP/SMP 数据发出，配对必然超时。`tb330fu-btd` 转发这条回复时把这些位补上（脚本里的 `LE_COMMAND_BITS`）。
     **HCI 抓包（调试用）**：把 `tb330fu-btd.service.d/trace.conf.example` 复制成 `trace.conf`，桥接程序就把经过它的每个 HCI 包按 btsnoop 格式记到 `/var/log/tb330fu/btd.snoop`（上限 32 MiB，`btmon -r` 或 Wireshark 读；这个内核的 monitor 通道里看不到 HCI 帧，单用 `btmon` 没有用）。
 diff --git a/rootfs/build-rootfs.sh b/rootfs/build-rootfs.sh
-index e9bf293..7315414 100755
+index e9bf293..c53354e 100755
 --- a/rootfs/build-rootfs.sh
 +++ b/rootfs/build-rootfs.sh
 @@ -58,7 +58,12 @@ EOF
@@ -29,7 +29,7 @@ index e9bf293..7315414 100755
  [ -n "${TB_WITH_PLASMA:-}" ] && pk="$pk $(grep -v -E '^\s*(#|$)' "$TB_ROOT/rootfs/packages-plasma.txt" | tr '\n' ' ')"
  sh_chroot apt-get update
  # shellcheck disable=SC2086
-@@ -72,42 +77,91 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
+@@ -72,49 +77,98 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
      install -d -m 0700 -o 1000 -g 1000 "$R/home/$TB_USER/.ssh"
      install -m 0600 -o 1000 -g 1000 "$TB_SSH_PUBKEY" "$R/home/$TB_USER/.ssh/authorized_keys"
  fi
@@ -136,6 +136,14 @@ index e9bf293..7315414 100755
      chmod 0644 "$R"/usr/lib/tb330fu/*/*.ko
  else
      echo "WARNING: $VF not found: no Wi-Fi, Bluetooth, power/volume keys or CPU frequency scaling (see rootfs/collect-vendor-files.sh)"
+ fi
+ 
+ note "8. enable services, defaults"
+-for u in tb330fu-devd tb330fu-usb-gadget tb330fu-growfs tb330fu-ssh-hostkeys tb330fu-gpu tb330fu-conn tb330fu-otg tb330fu-keys tb330fu-keysd tb330fu-cpufreq \
++for u in tb330fu-guard tb330fu-devd tb330fu-usb-gadget tb330fu-growfs tb330fu-ssh-hostkeys tb330fu-gpu tb330fu-conn tb330fu-otg tb330fu-keys tb330fu-keysd tb330fu-cpufreq \
+          tb330fu-thermalguard tb330fu-quiet tb330fu-zram tb330fu-gnome tb330fu-touchd systemd-networkd NetworkManager ssh systemd-timesyncd; do
+     systemctl --root="$R" enable "$u.service" 2>&1 | tail -1 || true
+ done
 diff --git a/rootfs/collect-vendor-files.sh b/rootfs/collect-vendor-files.sh
 index 56132c2..8704ba1 100755
 --- a/rootfs/collect-vendor-files.sh
@@ -316,18 +324,24 @@ index e16a8cb..81aa400 100644
  
  [Service]
  Type=oneshot
-diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-otg.service b/rootfs/overlay/etc/systemd/system/tb330fu-otg.service
-index 87da80d..e746f5e 100644
---- a/rootfs/overlay/etc/systemd/system/tb330fu-otg.service
-+++ b/rootfs/overlay/etc/systemd/system/tb330fu-otg.service
-@@ -5,6 +5,7 @@ After=tb330fu-devd.service tb330fu-usb-gadget.service
- [Service]
- Type=simple
- ExecStart=/bin/sh /usr/libexec/tb330fu-otg.sh
-+ExecStop=/bin/sh /usr/libexec/tb330fu-otg.sh stop
- Nice=5
- 
- [Install]
+diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-guard.service b/rootfs/overlay/etc/systemd/system/tb330fu-guard.service
+new file mode 100644
+index 0000000..63f3bbf
+--- /dev/null
++++ b/rootfs/overlay/etc/systemd/system/tb330fu-guard.service
+@@ -0,0 +1,12 @@
++[Unit]
++Description=TB330FU crash guard: a clean shutdown is not a crash
++After=local-fs.target
++
++[Service]
++Type=oneshot
++RemainAfterExit=yes
++ExecStart=/bin/true
++ExecStop=/usr/libexec/tb330fu-guard clear-all
++
++[Install]
++WantedBy=multi-user.target
 diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service b/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
 index ae7099c..85be924 100644
 --- a/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
@@ -343,28 +357,29 @@ index ae7099c..85be924 100644
  [Service]
  Type=simple
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-audio.sh b/rootfs/overlay/usr/libexec/tb330fu-audio.sh
-index 7c2db53..556e81b 100755
+index 7c2db53..eef903f 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-audio.sh
 +++ b/rootfs/overlay/usr/libexec/tb330fu-audio.sh
-@@ -4,6 +4,7 @@
+@@ -4,42 +4,46 @@
  # The stock modules are loaded in dependency order from /usr/lib/tb330fu/audio (order.txt).  snd-soc-mt6768-afe imports three functions of the vendor system
  # power manager (MTK_INTERNAL_SPM.ko: SPM resource requests, idle notifier); that module drags in 17 more vendor modules and the SPM firmware, so
  # tb330fu_spmstub.ko (no-op functions, exported under the CRCs the audio driver expects) stands in for it.
 +# On XU the modem stack provides the real CCCI and SPM exports instead.
  # Needs: i2c-mt65xx (loaded with the OTG chain), the PMIC (regulators, auxadc, efuse), /vendor/firmware/aw883xx_acf.bin.
- # Crash-loop guard: /var/lib/tb330fu/no-audio exists -> do nothing; /var/lib/tb330fu/audio-started exists -> the previous boot died within 2 minutes of the
- # bring-up: skip it this time.  (A panic here must not cost the desktop.)
-@@ -11,35 +12,49 @@ A=/usr/lib/tb330fu/audio
+-# Crash-loop guard: /var/lib/tb330fu/no-audio exists -> do nothing; /var/lib/tb330fu/audio-started exists -> the previous boot died within 2 minutes of the
+-# bring-up: skip it this time.  (A panic here must not cost the desktop.)
++# Crash guard: see tb330fu-guard.
+ A=/usr/lib/tb330fu/audio
  M=/usr/lib/tb330fu/modules
- D=/var/lib/tb330fu
+-D=/var/lib/tb330fu
  K() { echo "TB330FU audio: $*" > /dev/kmsg; echo "$*"; }
-+mkdir -p "$D" || exit 1
- [ -e "$D/no-audio" ] && { K "skipped: $D/no-audio exists"; exit 0; }
- if [ -e "$D/audio-started" ]; then
-     K "the previous boot did not survive the audio bring-up (marker $D/audio-started): skipping it this time"
-     rm -f "$D/audio-started"; sync; exit 0
- fi
+-[ -e "$D/no-audio" ] && { K "skipped: $D/no-audio exists"; exit 0; }
+-if [ -e "$D/audio-started" ]; then
+-    K "the previous boot did not survive the audio bring-up (marker $D/audio-started): skipping it this time"
+-    rm -f "$D/audio-started"; sync; exit 0
+-fi
 -[ -s "$A/order.txt" ] || { K "no module list $A/order.txt"; exit 0; }
++why=$(/usr/libexec/tb330fu-guard check audio) || { K "skipped: $why"; exit 0; }
 +[ -s "$A/order.txt" ] || { K "no module list $A/order.txt"; exit 1; }
  # the PA bus: i2c-mt65xx comes with the OTG chain a few seconds after boot
  i=0
@@ -384,8 +399,8 @@ index 7c2db53..556e81b 100755
 +    done
 +fi
 +# Record only an actual load attempt. An unavailable modem must not suppress the next boot.
-+: > "$D/audio-started" || exit 1
-+sync
++/usr/libexec/tb330fu-guard arm audio || exit 1
++trap '/usr/libexec/tb330fu-guard settle audio 120' EXIT
 +if [ ! -d /usr/lib/tb330fu/modem ]; then
 +    ins "$M/tb330fu_spmstub.ko" || exit 1
 +fi
@@ -405,16 +420,41 @@ index 7c2db53..556e81b 100755
 +    exit 1
  fi
 -systemd-run --quiet --no-block --unit=tb330fu-audio-guard-clear --on-active=120 /bin/sh -c "rm -f $D/audio-started; sync" 2>/dev/null || rm -f "$D/audio-started"
-+# Wait for systemd to accept the timer before returning success. The marker
-+# must also be cleared if the transient timer could not be started.
-+systemd-run --quiet --unit=tb330fu-audio-guard-clear --on-active=120 \
-+    /bin/sh -c "rm -f $D/audio-started && sync" || { rm -f "$D/audio-started" && sync || exit 1; }
  exit 0
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-conn.sh b/rootfs/overlay/usr/libexec/tb330fu-conn.sh
-index f579e62..96d5175 100755
+index f579e62..2996c12 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-conn.sh
 +++ b/rootfs/overlay/usr/libexec/tb330fu-conn.sh
-@@ -70,9 +70,10 @@ fi
+@@ -5,9 +5,7 @@
+ #   3. WMT stack (vendor modules) + tb330fu-wmt-loader + tb330fu-wmt-launcher (service): the CONNSYS firmware is downloaded and started
+ #   4. Wi-Fi: wmt_chrdev_wifi + wlan_drv_gen4m_6768, NVRAM handed over, function switched on -> wlan0 (NetworkManager / wpa_supplicant)
+ #   5. Bluetooth: bluetooth + hci_uart + bt_drv_connac1x, tb330fu-btd bridges /dev/stpbt to hci0
+-# Crash-loop guard: /var/lib/tb330fu/no-conn exists -> do nothing; /var/lib/tb330fu/conn-started exists -> the previous boot did not get through the
+-# bring-up (the dangerous part: CONNSYS power-on, firmware download) and died: skip it once. The marker is written before the bring-up and removed
+-# 20 s after it succeeded (by a systemd timer, not by a child of this script), so a normal reboot never skips Wi-Fi.
++# Crash guard: see tb330fu-guard.
+ M=/usr/lib/tb330fu/modules
+ C=/usr/lib/tb330fu/conn
+ D=/var/lib/tb330fu
+@@ -17,13 +15,10 @@ CC=CN
+ [ -r /etc/tb330fu/country ] && CC=$(cat /etc/tb330fu/country)
+ K() { echo "TB330FU CONN: $*" > /dev/kmsg; echo "$*"; }
+ ins() { f=$1; shift; out=$(insmod "$f" "$@" 2>&1) || case "$out" in *"File exists"*) ;; *) K "insmod $f failed: $out"; return 1;; esac; }
+-mkdir -p "$D" "$N"
+-if [ -e "$D/no-conn" ]; then K "skipped: $D/no-conn exists"; exit 0; fi
+-if [ -e "$D/conn-started" ]; then
+-    K "the previous boot did not finish the connectivity bring-up (marker $D/conn-started): skipping it this time"
+-    rm -f "$D/conn-started"; sync; exit 0
+-fi
+-: > "$D/conn-started"; sync
++mkdir -p "$N"
++why=$(/usr/libexec/tb330fu-guard check conn) || { K "skipped: $why"; exit 0; }
++/usr/libexec/tb330fu-guard arm conn
++trap '/usr/libexec/tb330fu-guard settle conn 20' EXIT
+ 
+ # 2. factory data
+ dev=""
+@@ -70,10 +65,9 @@ fi
  
  # 5. Bluetooth
  for m in bluetooth btbcm btqca hci_uart; do ins "$C/$m.ko" || exit 1; done
@@ -424,16 +464,65 @@ index f579e62..96d5175 100755
  systemctl start --no-block tb330fu-btd.service
 -[ -c /dev/rfkill ] && chmod 0666 /dev/rfkill
  K "connectivity bring-up done"
- # survived the bring-up: drop the crash marker shortly after (a timer unit, independent of this script and of the service cgroup)
- systemd-run --quiet --no-block --unit=tb330fu-conn-guard-clear --on-active=20 /bin/sh -c "rm -f $D/conn-started; sync" 2>/dev/null || rm -f "$D/conn-started"
+-# survived the bring-up: drop the crash marker shortly after (a timer unit, independent of this script and of the service cgroup)
+-systemd-run --quiet --no-block --unit=tb330fu-conn-guard-clear --on-active=20 /bin/sh -c "rm -f $D/conn-started; sync" 2>/dev/null || rm -f "$D/conn-started"
+ exit 0
+diff --git a/rootfs/overlay/usr/libexec/tb330fu-cpufreq.sh b/rootfs/overlay/usr/libexec/tb330fu-cpufreq.sh
+index aff0e48..6ed6bf4 100755
+--- a/rootfs/overlay/usr/libexec/tb330fu-cpufreq.sh
++++ b/rootfs/overlay/usr/libexec/tb330fu-cpufreq.sh
+@@ -4,18 +4,12 @@
+ # (started by the preloader) and the CSPM hardware, CPU_DVFS.ko only talks to them over IPI and registers the cpufreq policies:
+ #   policy0 = cpu0-5 (A55) 500 .. 1800 MHz, policy6 = cpu6-7 (A75) 850 .. 2000 MHz, governor schedutil.
+ # The vendor modules are copied from the ROW074 vendor_dlkm into /usr/lib/tb330fu/cpufreq (stock dependency order below).
+-# Crash-loop guard: /var/lib/tb330fu/no-cpufreq exists -> do nothing; /var/lib/tb330fu/cpufreq-started exists -> the previous boot died within 2 minutes of the
+-# bring-up: skip it once.
++# Crash guard: see tb330fu-guard.
+ M=/usr/lib/tb330fu/cpufreq
+-D=/var/lib/tb330fu
+ K() { echo "TB330FU cpufreq: $*" > /dev/kmsg; echo "$*"; }
+-mkdir -p "$D"
+-[ -e "$D/no-cpufreq" ] && { K "skipped: $D/no-cpufreq exists"; exit 0; }
+-if [ -e "$D/cpufreq-started" ]; then
+-    K "the previous boot did not stay up for 2 minutes after the cpufreq bring-up (marker $D/cpufreq-started): skipping it this time"
+-    rm -f "$D/cpufreq-started"; sync; exit 0
+-fi
+-: > "$D/cpufreq-started"; sync
++why=$(/usr/libexec/tb330fu-guard check cpufreq) || { K "skipped: $why"; exit 0; }
++/usr/libexec/tb330fu-guard arm cpufreq
++trap '/usr/libexec/tb330fu-guard settle cpufreq 120' EXIT
+ rc=0
+ for m in emimpu pmic_lbat_service pmic_lvsys_notify mtk_low_battery_throttling sspm_v1 mtk_cpuhp mtk_mdpm_v1 mtk_dynamic_loading_throttling mtk_pbm \
+          mtk_battery_oc_throttling mediatek_static_power Upower mtk_ppm_v3 CPU_DVFS tb330fu_ppmtemp; do
+@@ -28,6 +22,4 @@ if [ "$rc" -eq 0 ] && [ -d /sys/devices/system/cpu/cpufreq/policy0 ]; then
+ elif [ "$rc" -eq 0 ]; then
+     K "modules loaded but no cpufreq policy appeared"
+ fi
+-# survived the bring-up: drop the crash marker after 2 minutes (a timer unit, independent of this script)
+-systemd-run --quiet --no-block --unit=tb330fu-cpufreq-guard-clear --on-active=120 /bin/sh -c "rm -f $D/cpufreq-started; sync" 2>/dev/null || ( sleep 120; rm -f "$D/cpufreq-started" ) &
+ exit "$rc"
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
-index 68acc9c..2ef23bb 100755
+index 68acc9c..13f4420 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
 +++ b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
-@@ -10,6 +10,16 @@
+@@ -5,36 +5,44 @@
+ #   2. panfrost.ko (Panfrost + DRM scheduler + MT6768 power sequencing in one module) powers the GPU and creates /dev/dri/renderD128
+ #   3. only when the render node exists: the display driver reports the name "mediatek" (Mesa then uses Panfrost for rendering into this device's dumb buffers)
+ #      and gpu_sync=1 (the CPU cache of every GPU-rendered source buffer is invalidated before the scan-out copy)
+-# Crash-loop guard: /var/lib/tb330fu/no-gpu exists -> do nothing; /var/lib/tb330fu/gpu-started exists -> the previous boot died within 2 minutes of the
+-# bring-up: skip it once (software rendering, as before).
++# Crash guard: see tb330fu-guard.
  M=/usr/lib/tb330fu/modules
- D=/var/lib/tb330fu
+-D=/var/lib/tb330fu
  K() { echo "TB330FU GPU: $*" > /dev/kmsg; }
+-mkdir -p "$D"
+-if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 0; fi
+-if [ -e "$D/gpu-started" ]; then
+-    K "the previous boot did not stay up for 2 minutes after the GPU bring-up (marker $D/gpu-started): skipping it this time"
+-    rm -f "$D/gpu-started"; sync; exit 0
+-fi
+-: > "$D/gpu-started"; sync
+-if [ ! -e /sys/module/simpledrm/parameters/drm_name ]; then
 +config=/etc/default/tb330xu
 +read_default() {
 +    awk -v key="$1=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
@@ -444,19 +533,23 @@ index 68acc9c..2ef23bb 100755
 +    simpledrm|mdrm) ;;
 +    *) K "unknown DRM mode"; exit 1 ;;
 +esac
- mkdir -p "$D"
- if [ -e "$D/no-gpu" ]; then K "skipped: $D/no-gpu exists"; exit 0; fi
- if [ -e "$D/gpu-started" ]; then
-@@ -17,7 +27,7 @@ if [ -e "$D/gpu-started" ]; then
-     rm -f "$D/gpu-started"; sync; exit 0
- fi
- : > "$D/gpu-started"; sync
--if [ ! -e /sys/module/simpledrm/parameters/drm_name ]; then
++why=$(/usr/libexec/tb330fu-guard check gpu) || { K "skipped: $why"; exit 0; }
++/usr/libexec/tb330fu-guard arm gpu
++trap '/usr/libexec/tb330fu-guard settle gpu 120' EXIT
 +if [ "$TB_DRM_MODE" = simpledrm ] && [ ! -e /sys/module/simpledrm/parameters/drm_name ]; then
      K "replacing simpledrm by $M/simpledrm.ko"
      rmmod simpledrm 2>/dev/null
      # without any display driver the desktop cannot start: if the new module is refused, fall back to the last version known to work on this device
-@@ -32,9 +42,14 @@ if [ ! -d /sys/module/panfrost ]; then
+     if ! insmod "$M/simpledrm.ko"; then
+         K "simpledrm.ko FAILED to load, trying $M/simpledrm.ko.good"
+-        insmod "$M/simpledrm.ko.good" || { K "simpledrm.ko.good FAILED as well, no display driver"; rm -f "$D/gpu-started"; exit 1; }
++        insmod "$M/simpledrm.ko.good" || { K "simpledrm.ko.good FAILED as well, no display driver"; exit 1; }
+     fi
+     sleep 1
+ fi
+ if [ ! -d /sys/module/panfrost ]; then
+-    insmod "$M/panfrost.ko" || { K "panfrost.ko FAILED to load"; rm -f "$D/gpu-started"; exit 1; }
++    insmod "$M/panfrost.ko" || { K "panfrost.ko FAILED to load"; exit 1; }
  fi
  i=0
  while [ ! -c /dev/dri/renderD128 ] && [ "$i" -lt 400 ]; do i=$((i + 1)); sleep 0.1; done
@@ -464,7 +557,8 @@ index 68acc9c..2ef23bb 100755
 -echo mediatek > /sys/module/simpledrm/parameters/drm_name
 -echo 1 > /sys/module/simpledrm/parameters/gpu_sync
 -K "GPU ready: Panfrost render node present, display driver name '$(cat /sys/module/simpledrm/parameters/drm_name)', gpu_sync=$(cat /sys/module/simpledrm/parameters/gpu_sync)"
-+if [ ! -c /dev/dri/renderD128 ]; then K "no render node after 40 s, staying with software rendering"; rm -f "$D/gpu-started"; sync; exit 0; fi
+-( sleep 120; rm -f "$D/gpu-started"; sync; K "GPU bring-up marker removed after 2 minutes" ) &
++if [ ! -c /dev/dri/renderD128 ]; then K "no render node after 40 s, staying with software rendering"; exit 0; fi
 +if [ "$TB_DRM_MODE" = mdrm ]; then
 +    [ -d /sys/module/mediatek_drm ] || { K "native MediaTek DRM missing"; exit 1; }
 +    K "GPU ready: Panfrost render node present, native MediaTek DRM"
@@ -473,31 +567,88 @@ index 68acc9c..2ef23bb 100755
 +    echo 1 > /sys/module/simpledrm/parameters/gpu_sync || exit 1
 +    K "GPU ready: Panfrost render node present, display driver name '$(cat /sys/module/simpledrm/parameters/drm_name)', gpu_sync=$(cat /sys/module/simpledrm/parameters/gpu_sync)"
 +fi
- ( sleep 120; rm -f "$D/gpu-started"; sync; K "GPU bring-up marker removed after 2 minutes" ) &
  exit 0
+diff --git a/rootfs/overlay/usr/libexec/tb330fu-guard b/rootfs/overlay/usr/libexec/tb330fu-guard
+new file mode 100755
+index 0000000..95204e3
+--- /dev/null
++++ b/rootfs/overlay/usr/libexec/tb330fu-guard
+@@ -0,0 +1,54 @@
++#!/bin/sh
++# Crash guard of the scripts that load vendor modules (OTG, audio, GPU, connectivity, cpufreq, sensors and cameras).
++#
++#   tb330fu-guard check NAME            may it start? 1 and a reason on stdout if not
++#   tb330fu-guard arm NAME              right before the first module: a crash from now on counts
++#   tb330fu-guard settle NAME SECONDS   the script has ended, successful or not: stop counting after this time
++#   tb330fu-guard clear NAME            stop counting now
++#   tb330fu-guard clear-all             the same for all; tb330fu-guard.service does it at every clean shutdown
++#
++# /var/lib/tb330fu/no-NAME        exists -> never start it
++# /var/lib/tb330fu/NAME-started   "COUNT BOOT-ID": how many boots in a row, the one with this id included, ended without clear.
++#                                 2 -> skip it for one boot, then try again. One alone is mostly a forced power-off, and a boot
++#                                 without these scripts has no charging, no Wi-Fi or no sound.
++D=/var/lib/tb330fu
++MARK=$D/$2-started
++BOOT=$(cat /proc/sys/kernel/random/boot_id)
++crashes() { # earlier boots that ended without clear
++    [ -e "$MARK" ] || { echo 0; return; }
++    n= id=
++    read -r n id < "$MARK"
++    case "$n" in ''|*[!0-9]*) n=1 ;; esac       # an earlier version left an empty file
++    [ "$id" != "$BOOT" ] || n=$((n - 1))        # this boot has not crashed
++    echo "$n"
++}
++case "$1:$#" in
++    check:2)
++        [ ! -e "$D/no-$2" ] || { echo "$D/no-$2 exists"; exit 1; }
++        n=$(crashes)
++        [ "$n" -ge 2 ] || exit 0
++        rm -f "$MARK"
++        sync
++        echo "$n boots in a row did not survive it; the next boot tries again"
++        exit 1
++        ;;
++    arm:2)
++        mkdir -p "$D" && n=$(crashes) && echo "$((n + 1)) $BOOT" > "$MARK" && sync
++        ;;
++    settle:3)
++        systemd-run --quiet --no-block --unit="tb330fu-guard-$2" --on-active="$3" /usr/libexec/tb330fu-guard clear "$2" 2>/dev/null ||
++            { rm -f "$MARK"; sync; }
++        ;;
++    clear:2)
++        rm -f "$MARK"
++        sync
++        ;;
++    clear-all:1)
++        rm -f "$D"/*-started
++        sync
++        ;;
++    *)
++        echo "usage: tb330fu-guard check|arm|clear NAME, settle NAME SECONDS or clear-all" >&2
++        exit 2
++        ;;
++esac
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-otg.sh b/rootfs/overlay/usr/libexec/tb330fu-otg.sh
-index 32a056a..855c36f 100755
+index 32a056a..8a834b4 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-otg.sh
 +++ b/rootfs/overlay/usr/libexec/tb330fu-otg.sh
-@@ -10,41 +10,65 @@
+@@ -8,43 +8,39 @@
+ #   AFTER tcpci_late_sync and so missed the event whenever the cable was plugged in before the chain was loaded; replugging the cable fixed it).
+ # Fallback: if a host is attached but the UDC never gets "configured", the role is kicked none -> device.
  #
- # Crash-loop guard (a panic here must not cut the only remote channel for ever):
- #   /var/lib/tb330fu/no-otg        exists -> do nothing
+-# Crash-loop guard (a panic here must not cut the only remote channel for ever):
+-#   /var/lib/tb330fu/no-otg        exists -> do nothing
 -#   /var/lib/tb330fu/otg-started   exists -> the previous boot died before the chain had been alive for 2 minutes: skip the chain this time
-+#   /var/lib/tb330fu/otg-started   how many boots in a row died with the chain less than 2 minutes old.  2 -> skip the chain once.  A single one is
-+#                                  mostly a forced power-off, and a boot without the chain has no charging, no fuel gauge and no OTG.
-+#                                  "tb330fu-otg.sh stop" (ExecStop) removes it: whoever can stop the unit has not crashed.
++# Crash guard: see tb330fu-guard. A panic here must not cut the only remote channel for ever.
 +# /run/tb330fu-otg.state           loading | loaded | failed <modules> | skipped <reason>; tb330xu-charger waits for it
  M=/dev/.tb330fu/mods
  LIST=/dev/.tb330fu/otg.list
- D=/var/lib/tb330fu
+-D=/var/lib/tb330fu
 -K() { echo "TB330FU OTG: $*" > /dev/kmsg; }
-+MARK=$D/otg-started
 +STATE=/run/tb330fu-otg.state
 +failed=
 +K() { echo "TB330FU OTG: $*" > /dev/kmsg; echo "$*"; }
 +state() { echo "$*" > "$STATE.new" && mv -f "$STATE.new" "$STATE"; }
-+clear_mark() { rm -f "$MARK"; sync; }
  INSMOD="$(command -v insmod || echo /usr/sbin/insmod)"
  snap() {
      K "---- $1"
@@ -507,39 +658,26 @@ index 32a056a..855c36f 100755
      K "power supplies: $(for p in /sys/class/power_supply/*; do [ -e "$p" ] && printf '%s(online=%s) ' "$(basename "$p")" "$(cat "$p/online" 2>/dev/null)"; done)"
      K "usb devices: $(ls /sys/bus/usb/devices 2>/dev/null | tr '\n' ' ')"
  }
-+if [ "${1:-}" = stop ]; then
-+    clear_mark
-+    exit 0
-+fi
- mkdir -p "$D" 2>/dev/null
- if [ -e "$D/no-otg" ]; then
-     K "skipped: $D/no-otg exists"
-+    state "skipped $D/no-otg exists"
-     exit 0
- fi
+-mkdir -p "$D" 2>/dev/null
+-if [ -e "$D/no-otg" ]; then
+-    K "skipped: $D/no-otg exists"
+-    exit 0
+-fi
 -if [ -e "$D/otg-started" ]; then
 -    K "the previous boot did not stay up for 2 minutes after loading the OTG chain (marker $D/otg-started): skipping the chain this time, the next boot tries again"
 -    rm -f "$D/otg-started"
 -    sync
-+died=0
-+if [ -e "$MARK" ]; then
-+    died="$(cat "$MARK")"
-+    case "$died" in ''|*[!0-9]*) died=1 ;; esac
-+fi
-+if [ "$died" -ge 2 ]; then
-+    K "$died boots in a row did not stay up for 2 minutes after loading the OTG chain: skipping it this time (no charging), the next boot tries again"
-+    clear_mark
-+    state "skipped after $died unclean boots in a row"
-     exit 0
- fi
+-    exit 0
+-fi
 -[ -s "$LIST" ] || { K "no module list $LIST (stage1 did not stage the OTG modules)"; exit 0; }
++why=$(/usr/libexec/tb330fu-guard check otg) || { K "skipped (no charging): $why"; state "skipped $why"; exit 0; }
 +[ -s "$LIST" ] || { K "no module list $LIST (stage1 did not stage the OTG modules)"; state "failed no module list"; exit 1; }
 +state loading
  sleep "${OTG_DELAY:-12}"
  snap "before loading"
 -: > "$D/otg-started"
-+echo $((died + 1)) > "$MARK"
- sync
+-sync
++/usr/libexec/tb330fu-guard arm otg
  load() {
 -    [ -f "$M/$1.ko" ] || { K "module $1.ko is not staged"; return 1; }
 -    out="$(timeout 60 "$INSMOD" "$M/$1.ko" 2>&1)"
@@ -557,25 +695,28 @@ index 32a056a..855c36f 100755
      return $rc
  }
  # 1. everything up to rt_pd_manager in the staged order (pauses only here: these modules probe I2C devices)
-@@ -61,6 +85,7 @@ done < "$LIST"
+@@ -61,6 +57,8 @@ done < "$LIST"
  # 2. the role switch first, then the late sync that releases the TCPC state machine: back to back
  load extcon-mtk-usb
  load tcpci_late_sync
 +if [ -n "$failed" ]; then K "not loaded:$failed"; state "failed$failed"; else state loaded; fi
++/usr/libexec/tb330fu-guard settle otg 120
  sleep 6
  snap "after loading"
  # 3. watch for 10 minutes; kick the role if a host is attached and the gadget never connects
-@@ -70,8 +95,7 @@ while [ "$n" -lt 40 ]; do
+@@ -69,11 +67,6 @@ kicked=0
+ while [ "$n" -lt 40 ]; do
      sleep 15
      n=$((n + 1))
-     if [ "$n" -eq 8 ]; then
+-    if [ "$n" -eq 8 ]; then
 -        rm -f "$D/otg-started"
 -        sync
-+        clear_mark
-         K "the OTG module chain has been alive for 2 minutes, crash marker removed"
-     fi
+-        K "the OTG module chain has been alive for 2 minutes, crash marker removed"
+-    fi
      st="$(cat /sys/class/udc/*/state 2>/dev/null | head -1)"
-@@ -89,3 +113,4 @@ while [ "$n" -lt 40 ]; do
+     role="$(cat /sys/class/usb_role/*/role 2>/dev/null | head -1)"
+     online="$(cat /sys/class/power_supply/charger/online 2>/dev/null)"
+@@ -89,3 +82,4 @@ while [ "$n" -lt 40 ]; do
      fi
  done
  snap "after 10 minutes"

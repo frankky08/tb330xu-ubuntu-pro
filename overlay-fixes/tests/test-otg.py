@@ -29,7 +29,7 @@ class ChainTest(unittest.TestCase):
         # insmod records its order and the marker it would leave behind if the kernel died right there.
         self.tool("insmod", f"""
 n=$(basename "$1" .ko)
-echo "$n $(cat {self.marker} 2>/dev/null)" >> {self.root}/loads
+echo "$n $(cut -d' ' -f1 {self.marker} 2>/dev/null)" >> {self.root}/loads
 case " $BROKEN " in *" $n "*) echo "insmod: ERROR: No such device"; exit 1 ;; esac
 mkdir {self.root}/sys/module/$(echo "$n" | tr - _)""")
         # sleep only counts, and can make the last chain modules appear late.
@@ -39,6 +39,10 @@ if [ "$(wc -l < {self.root}/slept)" -eq "${{READY_AT:-0}}" ]; then
     mkdir {self.root}/sys/module/sc8989x_charger {self.root}/sys/module/tcpci_late_sync
 fi""")
         self.tool("sync", "")
+        self.tool("systemd-run", f'echo "$*" >> {self.root}/timer')
+        guard = (FU / "rootfs/overlay/usr/libexec/tb330fu-guard").read_text().replace("/var/lib", f"{self.root}/var/lib")
+        (self.root / "guard").write_text(guard)
+        (self.root / "guard").chmod(0o755)
 
     def tool(self, name, body):
         path = self.root / "bin" / name
@@ -49,7 +53,7 @@ fi""")
         text = Path(source).read_text()
         for path in ("/dev/.tb330fu", "/dev/kmsg", "/var/lib/tb330fu", "/run/", "/sys/", "/usr/lib/tb330fu"):
             text = text.replace(path, str(self.root) + path)
-        text = text.replace("/sbin/insmod", "insmod")
+        text = text.replace("/sbin/insmod", "insmod").replace("/usr/libexec/tb330fu-guard", f"{self.root}/guard")
         script = self.root / Path(source).name
         script.write_text(text)
         return subprocess.run(["sh", script, *args], env={**os.environ, "PATH": f"{self.root}/bin:{os.environ['PATH']}", **env},
@@ -75,11 +79,11 @@ fi""")
         # The role switch comes before the module that reports the cable, whatever the list says.
         self.assertEqual([name for name, *_ in self.loads()], CHAIN[:-2] + ["extcon-mtk-usb", "tcpci_late_sync"])
         self.assertEqual(self.state.read_text(), "loaded\n")
-        self.assertFalse(self.marker.exists())
+        self.assertIn("--on-active=120", (self.root / "timer").read_text())
 
     def test_one_unclean_boot_does_not_cost_charging(self):
-        # An empty file is what the previous version of the script left behind.
-        for left in ("", "1\n"):
+        # An empty file is what an earlier version of the script left behind.
+        for left in ("", "1 an-earlier-boot\n"):
             with self.subTest(marker=left):
                 self.marker.write_text(left)
                 self.assertEqual(self.chain().returncode, 0)
@@ -89,7 +93,7 @@ fi""")
                 self.reboot()
 
     def test_second_unclean_boot_in_a_row_skips_once(self):
-        self.marker.write_text("2\n")
+        self.marker.write_text("2 an-earlier-boot\n")
         self.assertEqual(self.chain().returncode, 0)
         self.assertEqual(self.loads(), [])
         self.assertTrue(self.state.read_text().startswith("skipped "))
@@ -97,14 +101,6 @@ fi""")
         self.reboot()
         self.assertEqual(self.chain().returncode, 0)
         self.assertEqual(len(self.loads()), len(CHAIN))
-
-    def test_clean_shutdown_is_not_a_crash(self):
-        self.marker.write_text("1\n")
-        self.assertEqual(self.chain("stop").returncode, 0)
-        self.assertFalse(self.marker.exists())
-        self.assertEqual(self.loads(), [])
-        unit = (FU / "rootfs/overlay/etc/systemd/system/tb330fu-otg.service").read_text().splitlines()
-        self.assertIn("ExecStop=/bin/sh /usr/libexec/tb330fu-otg.sh stop", unit)
 
     def test_failed_module_is_reported(self):
         result = self.chain(BROKEN="sc8989x_charger")
@@ -139,7 +135,7 @@ fi""")
         self.assertEqual([name for name, *_ in self.loads()], CHARGING)
 
     def test_charger_fails_at_once_with_the_reason(self):
-        for state in ("skipped after 2 unclean boots", "failed sc8989x_charger"):
+        for state in ("skipped 2 boots in a row did not survive it", "failed sc8989x_charger"):
             with self.subTest(state=state):
                 self.state.write_text(state + "\n")
                 result = self.run_script(CHARGER)

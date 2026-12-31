@@ -127,11 +127,11 @@ class DevicesTest(unittest.TestCase):
         for path, new in (("/usr/lib/tb330fu/", "conn/"), ("/var/lib/tb330fu", "lib"), ("/run/tb330fu", "run"),
                           ("/etc/tb330fu", "etc"), ("/sys/", "sys/"), ("/dev/", "dev/")):
             text = text.replace(path, f"{self.root}/{new}")
-        text = text.replace("/usr/bin/python3", "python3")
+        text = text.replace("/usr/bin/python3", "python3").replace("/usr/libexec/tb330fu-guard", "guard")
         tools = {"insmod": f'n=$(basename "$1" .ko); echo $n >> {self.root}/order; [ "$n" != "{broken}" ] || '
                            '{ echo "insmod: ERROR: Unknown symbol" >&2; exit 1; }',
                  "python3": f'mkdir -p {self.root}/run/prop; echo yes > {self.root}/run/prop/vendor.connsys.launcher.ready',
-                 "systemctl": f'echo "$*" >> {self.root}/order', "systemd-run": "", "sleep": "", "sync": ""}
+                 "systemctl": f'echo "$*" >> {self.root}/order', "guard": "", "sleep": ""}
         for name, body in tools.items():
             tool = self.root / "bin" / name
             tool.write_text("#!/bin/sh\n" + body + "\n")

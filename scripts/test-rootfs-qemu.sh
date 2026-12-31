@@ -303,9 +303,10 @@ elif grep -Eq '^(MUTTER_DEBUG_|PAN_MESA_DEBUG=)' "$mutter"; then
     fail 'simpledrm overrides present on native DRM'
 fi
 [[ -s /usr/lib/tb330fu/modules/panfrost.ko ]] || fail 'missing Panfrost driver'
-for marker in no-gpu gpu-started; do
-    [[ ! -e "/var/lib/tb330fu/$marker" ]] || fail "GPU recovery marker $marker"
-done
+marker=$(compgen -G '/var/lib/tb330fu/*-started' || compgen -G '/var/lib/tb330fu/no-*' || true)
+[[ -z "$marker" ]] || fail "crash guard marker in the image: $marker"
+[[ -x /usr/libexec/tb330fu-guard ]] || fail 'missing the crash guard'
+systemctl --root=/ is-enabled --quiet tb330fu-guard.service || fail 'a clean shutdown would count as a crash'
 systemctl --root=/ is-enabled --quiet tb330fu-ssh-hostkeys.service || fail 'SSH key provisioning disabled'
 if compgen -G '/etc/ssh/ssh_host_*_key' >/dev/null; then fail 'image contains SSH host keys'; fi
 # BEGIN SSH

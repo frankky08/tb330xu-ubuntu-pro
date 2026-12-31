@@ -87,7 +87,7 @@ index e1808c1..41030d9 100644
  ExecStart=/usr/libexec/tb330xu-android-hal.sh
  
 diff --git a/overlay/etc/systemd/system/tb330xu-hw-extras.service b/overlay/etc/systemd/system/tb330xu-hw-extras.service
-index ab4e139..a272f3c 100644
+index ab4e139..a646a4a 100644
 --- a/overlay/etc/systemd/system/tb330xu-hw-extras.service
 +++ b/overlay/etc/systemd/system/tb330xu-hw-extras.service
 @@ -1,6 +1,5 @@
@@ -97,14 +97,6 @@ index ab4e139..a272f3c 100644
  After=tb330xu-modem.service tb330fu-audio.service
  Wants=tb330xu-modem.service
  
-@@ -8,6 +7,7 @@ Wants=tb330xu-modem.service
- Type=oneshot
- RemainAfterExit=yes
- ExecStart=/bin/bash /usr/libexec/tb330xu-hw-extras.sh
-+ExecStop=/bin/rm -f /var/lib/tb330fu/hw-extras-started
- 
- [Install]
- WantedBy=multi-user.target
 diff --git a/overlay/etc/systemd/system/tb330xu-modem.service b/overlay/etc/systemd/system/tb330xu-modem.service
 index fb7f89f..e79cf04 100644
 --- a/overlay/etc/systemd/system/tb330xu-modem.service
@@ -494,10 +486,10 @@ index d7e01a6..61af891 100755
 +done
  echo "TB330XU_ANDROID_HAL_STARTED"
 diff --git a/overlay/usr/libexec/tb330xu-hw-extras.sh b/overlay/usr/libexec/tb330xu-hw-extras.sh
-index 69f5740..e7636b4 100755
+index 69f5740..68b80d4 100755
 --- a/overlay/usr/libexec/tb330xu-hw-extras.sh
 +++ b/overlay/usr/libexec/tb330xu-hw-extras.sh
-@@ -1,49 +1,57 @@
+@@ -1,49 +1,46 @@
  #!/bin/bash
 -set -u
 +set -euo pipefail
@@ -525,42 +517,8 @@ index 69f5740..e7636b4 100755
 -    subprocess.run(["mount", "-o", f"ro,loop,offset={ss*512},sizelimit={ns*512}",
 -                    "/dev/block/by-name/super", "/mnt/android/vendor_dlkm_a"], check=True)
 -PY
-+load_module() {
-+    local name=$1 file=$2
-+    shift 2
-+    [[ ! -d /sys/module/${name//-/_} ]] || return 0
-+    [[ -s "$file" ]] || fail "missing mandatory module $file"
-+    insmod "$file" "$@" || fail "insmod failed for $name"
-+    K "loaded $name"
-+}
-+load_vd() { load_module "$1" "$VD/$1.ko"; }
-+M=/usr/lib/tb330fu/modules
-+
-+# tb330xu_backlight.ko is not loaded in either mode. It needs soc:mtk_leds, which does not exist under simpledrm: there
-+# tb330fu_bl drives the backlight. Native DRM has its own backlight driver.
-+TB_DRM_MODE=$(awk -v key="TB_DRM_MODE=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
-+    END { if (n != 1) exit 1; print value }' /etc/default/tb330xu) || fail "missing or duplicate TB_DRM_MODE"
-+case "$TB_DRM_MODE" in
-+    simpledrm|mdrm) ;;
-+    *) fail "invalid TB_DRM_MODE" ;;
-+esac
-+
-+# Crash-loop guard: no-hw-extras exists -> do nothing; hw-extras-started exists -> the previous boot died within 2 minutes
-+# of loading these modules: skip them this time. A script error or a clean stop (ExecStop) is not a crash.
-+D=/var/lib/tb330fu
-+MARK=$D/hw-extras-started
-+clear_mark() { rm -f "$MARK"; sync; }
-+mkdir -p "$D"
-+[[ ! -e $D/no-hw-extras ]] || { K "skipped: $D/no-hw-extras exists"; exit 0; }
-+if [[ -e $MARK ]]; then
-+    K "the previous boot did not survive loading the sensor and camera modules: skipping them this time"
-+    clear_mark
-+    exit 0
- fi
-+trap clear_mark EXIT
-+: > "$MARK"
-+sync
- 
+-fi
+-
 -VD="/mnt/android/vendor_dlkm_a/lib/modules"
 -load_vd() {
 -    local m="$1"
@@ -573,7 +531,31 @@ index 69f5740..e7636b4 100755
 -            K "WARN: failed to load $m"
 -        fi
 -    fi
--}
++load_module() {
++    local name=$1 file=$2
++    shift 2
++    [[ ! -d /sys/module/${name//-/_} ]] || return 0
++    [[ -s "$file" ]] || fail "missing mandatory module $file"
++    insmod "$file" "$@" || fail "insmod failed for $name"
++    K "loaded $name"
+ }
++load_vd() { load_module "$1" "$VD/$1.ko"; }
++M=/usr/lib/tb330fu/modules
++
++# tb330xu_backlight.ko is not loaded in either mode. It needs soc:mtk_leds, which does not exist under simpledrm: there
++# tb330fu_bl drives the backlight. Native DRM has its own backlight driver.
++TB_DRM_MODE=$(awk -v key="TB_DRM_MODE=" 'index($0, key) == 1 { n++; value=substr($0, length(key)+1) }
++    END { if (n != 1) exit 1; print value }' /etc/default/tb330xu) || fail "missing or duplicate TB_DRM_MODE"
++case "$TB_DRM_MODE" in
++    simpledrm|mdrm) ;;
++    *) fail "invalid TB_DRM_MODE" ;;
++esac
++
++# Crash guard: see tb330fu-guard.
++why=$(/usr/libexec/tb330fu-guard check hw-extras) || { K "skipped the sensor and camera modules: $why"; exit 0; }
++/usr/libexec/tb330fu-guard arm hw-extras
++trap '/usr/libexec/tb330fu-guard settle hw-extras 120' EXIT
++
 +# Safe /proc/ged metadata shim for gralloc/allocator-V2 and cameras.
 +load_module tb330xu_ged_ge "$M/tb330xu_ged_ge.ko"
 +
@@ -591,7 +573,7 @@ index 69f5740..e7636b4 100755
  
  # 2. Camera ISP + MDP + GenieZone (mdp_drv_mt6768 MUST load before camera_isp_4_t!)
  for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap cmdq-sec-drv mdp_drv_mt6768 \
-@@ -53,9 +61,7 @@ for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap
+@@ -53,9 +50,7 @@ for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap
  done
  
  # 3. V4L2 loopback devices
@@ -602,10 +584,11 @@ index 69f5740..e7636b4 100755
  [ -e /dev/video10 ] && ln -sf /dev/video10 /dev/video-rear
  [ -e /dev/video11 ] && ln -sf /dev/video11 /dev/video-front
  if [ -x /usr/bin/v4l2-ctl ]; then
-@@ -66,12 +72,6 @@ if [ -x /usr/bin/v4l2-ctl ]; then
+@@ -65,13 +60,3 @@ if [ -x /usr/bin/v4l2-ctl ]; then
+         v4l2-ctl -d "$d" --set-ctrl=keep_format=1 >/dev/null 2>&1 || true
      done
  fi
- 
+-
 -# 4. Safe /proc/ged metadata shim for gralloc/allocator-V2 & cameras
 -if ! grep -q "^tb330xu_ged_ge " /proc/modules && [ -f /usr/lib/tb330fu/modules/tb330xu_ged_ge.ko ]; then
 -    insmod /usr/lib/tb330fu/modules/tb330xu_ged_ge.ko || true
@@ -613,9 +596,7 @@ index 69f5740..e7636b4 100755
 -# 5. Standard /sys/class/backlight bridge for GNOME brightness slider
 -if ! grep -q "^tb330xu_backlight " /proc/modules && [ -f /usr/lib/tb330fu/modules/tb330xu_backlight.ko ]; then
 -    insmod /usr/lib/tb330fu/modules/tb330xu_backlight.ko || true
-+if systemd-run --quiet --unit=tb330xu-hw-extras-guard-clear --on-active=120 /bin/sh -c "rm -f $MARK && sync"; then
-+    trap - EXIT
- fi
+-fi
 -exit 0
 diff --git a/overlay/usr/libexec/tb330xu-modem-setup.py b/overlay/usr/libexec/tb330xu-modem-setup.py
 index 8d91d95..2af3b9c 100755

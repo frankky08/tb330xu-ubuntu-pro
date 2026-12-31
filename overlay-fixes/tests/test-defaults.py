@@ -42,7 +42,7 @@ def check_defaults(xu):
 
         # Shell helpers: tb330fu-gpu.sh and tb330xu-hw-extras.sh
         gpu_text = (fu / "rootfs/overlay/usr/libexec/tb330fu-gpu.sh").read_text()
-        gpu_val = gpu_text[gpu_text.index("config=/etc/default/tb330xu"):gpu_text.index('mkdir -p "$D"')]
+        gpu_val = gpu_text[gpu_text.index("config=/etc/default/tb330xu"):gpu_text.index('why=$(')]
         gpu_val = 'K() { echo "$*" >&2; }\n' + gpu_val.replace("/etc/default/tb330xu", '"$1"')
         hw_text = (xu / "overlay/usr/libexec/tb330xu-hw-extras.sh").read_text()
         hw_start = hw_text.index("TB_DRM_MODE=$(")

@@ -1,4 +1,4 @@
-"""Run test-hw-extras.py PATCHED_XU_TREE [-v]: sensor and camera bring-up against a fake /sys, without hardware."""
+"""Run test-hw-extras.py PATCHED_XU_TREE PATCHED_FU_TREE [-v]: sensor and camera bring-up against a fake /sys, without hardware."""
 import os
 from pathlib import Path
 import subprocess
@@ -32,6 +32,9 @@ case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such dev
         self.tool("python3", 'case "$2" in --slot) echo _a ;; esac')
         self.tool("systemd-run", f'echo "$*" >> {self.root}/timer; exit "${{TIMER_RC:-0}}"')
         self.tool("sync", "")
+        guard = (FU / "rootfs/overlay/usr/libexec/tb330fu-guard").read_text().replace("/var/lib", f"{self.root}/var/lib")
+        (self.root / "usr/libexec/tb330fu-guard").write_text(guard)
+        (self.root / "usr/libexec/tb330fu-guard").chmod(0o755)
 
     def tool(self, name, body):
         path = self.root / "bin" / name
@@ -42,7 +45,7 @@ case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such dev
         (self.root / "etc/default/tb330xu").write_text(f"TB_DRM_MODE={mode}\n")
         text = SCRIPT.read_text()
         for path in ("/dev/", "/sys/module", "/etc/default", "/var/lib/tb330fu", "/usr/lib/tb330fu", "/mnt/android",
-                     "/usr/bin/v4l2-ctl"):
+                     "/usr/bin/v4l2-ctl", "/usr/libexec/tb330fu-guard"):
             text = text.replace(path, str(self.root) + path)
         script = self.root / "hw-extras.sh"
         script.write_text(text)
@@ -72,10 +75,10 @@ case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such dev
         self.assertTrue(self.marker.exists())
         timer = (self.root / "timer").read_text()
         self.assertIn("--on-active=120", timer)
-        self.assertIn(str(self.marker), timer)
+        self.assertIn("clear hw-extras", timer)
 
-    def test_crash_during_bring_up_skips_one_boot(self):
-        self.marker.touch()
+    def test_two_crashes_in_a_row_skip_one_boot(self):
+        self.marker.write_text("2 an-earlier-boot\n")
         result = self.run_script()
         self.assertEqual(result.returncode, 0)
         self.assertIn("skip", result.stdout)
@@ -88,7 +91,7 @@ case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such dev
         result = self.run_script(BROKEN="sensorHub")
         self.assertEqual(result.returncode, 1)
         self.assertIn("sensorHub", result.stderr)
-        self.assertFalse(self.marker.exists())
+        self.assertIn("clear hw-extras", (self.root / "timer").read_text())
 
     def test_marker_does_not_outlive_a_missing_timer(self):
         self.assertEqual(self.run_script(TIMER_RC="1").returncode, 0)
@@ -99,12 +102,8 @@ case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such dev
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.loads()[0], [])
 
-    def test_clean_shutdown_clears_the_marker(self):
-        unit = (XU / "overlay/etc/systemd/system/tb330xu-hw-extras.service").read_text().splitlines()
-        self.assertIn("ExecStop=/bin/rm -f /var/lib/tb330fu/hw-extras-started", unit)
-
 
 if __name__ == "__main__":
-    XU = Path(sys.argv.pop(1)).resolve()
+    XU, FU = (Path(sys.argv.pop(1)).resolve() for _ in range(2))
     SCRIPT = XU / "overlay/usr/libexec/tb330xu-hw-extras.sh"
     unittest.main()

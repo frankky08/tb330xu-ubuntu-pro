@@ -49,7 +49,7 @@
 - **M1–M6:** PipeWire ใช้ `nofail` กับลำโพงและไมค์ของเครื่อง, `tb330fu-devd` ให้ `/dev/fuse` เป็น 0666 และ `/dev/rtc0` เป็นของ root (`rootfs/device-policy.py` ตอน build), เพิ่ม `libpam-gnome-keyring rtkit at-spi2-core xdg-user-dirs`, ปิด `systemd-networkd-wait-online`, โหลด `rfcomm` กับ `hidp` ก่อน Bluetooth adapter ขึ้น (CRC ตรงกับ kernel ที่แฟลชแล้วครบทุก symbol)
 - **`tb330xu-sd-ssd`:** ไม่รับ `offload flatpak`, Ctrl-C ซ้ำหรือ terminal หลุดไม่ตัด rollback กลางทาง, ไม่ลบสำเนาบนการ์ดถ้าโฟลเดอร์เดิมไม่ได้กลับมาจริง และ unmount เองเมื่อตรวจหลัง mount ไม่ผ่าน
 - **ไม่อยู่ในชุดนี้:** DTB/`cd-gpios`, kernel cmdline, DMA ของ simpledrm (M7), LTE (M9)
-- **Test ในเครื่อง:** `overlay-fixes/tests/test_pro_layer.py`, `test_sd_ssd.py`, `test-otg.py <FU_TREE>`, `test-hw-extras.py <XU_TREE>`, `test-devices.py <FU_TREE> <DEVD_SRC>` CI ยังไม่รันไฟล์ในโฟลเดอร์นี้
+- **Test ในเครื่อง:** `overlay-fixes/tests/test_pro_layer.py`, `test_sd_ssd.py`, `test-otg.py <FU_TREE>`, `test-hw-extras.py <XU_TREE> <FU_TREE>`, `test-devices.py <FU_TREE> <DEVD_SRC>` CI ยังไม่รันไฟล์ในโฟลเดอร์นี้
 
 ## Post-Flash Audit Round 2 (branch `fix/tb330xu-audit-round2`, 2026-12-31)
 
@@ -67,6 +67,7 @@
 - **ไม่มี lazy unmount แล้ว:** การ์ดที่ยังมีโปรแกรมใช้อยู่จะค้าง mount ไว้ และเครื่องมือบอกชื่อโปรแกรมกับ pid แล้วลองใหม่ถึงวินาทีที่ 12 (ต่ำกว่า `TimeoutStopSec=15`) การ์ดใบใหม่ mount ไม่ได้จนกว่าใบเก่าจะถูกปล่อย
 - **ไฟดับหรือถูกตัดกลางทาง:** บันทึก `/run/tb330xu-sd.mount` ก่อน mount, ตัวที่ถือ lock ปล่อยการ์ดที่ถูกดึงออกเองตอนจบ, `ensure_idle` เห็นไฟล์ที่ถูก map ไว้ และ `tb330xu-sd-recover.service` นำโฟลเดอร์กลับก่อนหน้า login เมื่อ `backup/` หรือ `staging/` ไม่ว่าง
 - **ลองกับ kernel ที่แฟลชไว้ใน QEMU แล้ว** ด้วยการ์ดจำลอง (loop device, ext4): flag ทุก mount, โปรแกรมค้างบนการ์ด, `offload`/`restore` และตัดการทำงานสองจุดระหว่าง `offload`
+- **ตัวกันบูตวนใช้ร่วมกัน (`/usr/libexec/tb330fu-guard`):** OTG, audio, GPU, Wi-Fi/Bluetooth, cpufreq และ hw-extras จะถูกข้ามหนึ่งบูตเมื่อบูตล้มติดกัน 2 ครั้ง (เดิมส่วนใหญ่ข้ามตั้งแต่ครั้งแรก รวมถึงเมื่อกดปุ่มปิดเครื่องค้าง) สคริปต์ล้มธรรมดาไม่นับ: marker หมดอายุเองใน 2 นาที (conn 20 วินาที) และ `tb330fu-guard.service` ล้างให้ตอนปิดเครื่องปกติ ปิดถาวรรายตัวได้ด้วยไฟล์ `/var/lib/tb330fu/no-<ชื่อ>` เหมือนเดิม
 
 ## File Map
 

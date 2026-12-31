@@ -32,6 +32,7 @@ OLD_TARGETS=(flatpak)                   # offloaded by an earlier version: may s
 DUSER="" DUID="" DGID="" DHOME=""                             # set by resolve_user
 CARD_ID="" CARD_MM="" CARD_DEV="" CARD_CID="" CARD_UUID=""   # set by load_card
 RB_TARGET="" RB_SRC="" RB_PARTIAL="" RB_ID=""                # running offload/restore
+HAVE_LOCK=0
 
 die() { echo "tb330xu-sd-ssd: $*" >&2; exit 1; }
 note() { echo "tb330xu-sd-ssd: $*"; }
@@ -200,14 +201,26 @@ release() { # line from mount_at: unmounts only if that same mount is still ther
 # The programs that use something below a directory, as "name (pid N), name (pid N)". Empty when there is none. Fails
 # when the processes cannot be listed.
 users_of() { # directory
-    local links pids pid name out=""
-    # Processes end while they are listed, so find and grep may fail; this shell itself is always in the list.
+    local links pids pid name out="" m maps_out rc try
+    local -a maps
+    # Processes end while they are listed, so find may fail on vanished PIDs or kernel threads; this shell itself is always in the list.
     links=$(command find "$PROC"/[0-9]*/cwd "$PROC"/[0-9]*/root "$PROC"/[0-9]*/exe "$PROC"/[0-9]*/fd \
         -maxdepth 1 -type l -printf '%p\t%l\n' 2>/dev/null) || true
     [[ -n $links ]] || return 1
     pids=$(awk -F'\t' -v d="$1" '$2 == d || index($2, d "/") == 1 {print $1}' <<< "$links") || return 1
     # A mapped file stays in use after it was closed; libraries and programs are mapped this way.
-    pids+=$'\n'$(command grep -lF -- " $1/" "$PROC"/[0-9]*/maps 2>/dev/null) || true
+    # grep returns 1 for no matches and 2 for read errors. Retry only if a PID vanished mid-scan.
+    for try in 1 2 3; do
+        maps=("$PROC"/[0-9]*/maps)
+        ((${#maps[@]})) || return 1
+        rc=0
+        maps_out=$(command grep -lF -- " $1/" "${maps[@]}" 2>/dev/null) || rc=$?
+        ((rc <= 1)) && break
+        ((rc == 2 && try < 3)) || return 1
+        for m in "${maps[@]}"; do [[ -e $m ]] || continue 2; done
+        return 1
+    done
+    pids+=$'\n'$maps_out
     pids=$(awk -v n="${#PROC}" 'NF {split(substr($0, n + 2), part, "/"); print part[1]}' <<< "$pids" | sort -nu) || return 1
     for pid in $pids; do
         name=$(cat -- "$PROC/$pid/comm" 2>/dev/null) || continue
@@ -226,7 +239,7 @@ free_mount() { # line from mount_at
         [[ -n $now ]] || return 0
         [[ $now == "$1" ]] || die "$target holds another mount now; not touching it"
         if err=$(umount -- "$target" 2>&1); then return 0; fi
-        users=$(users_of "$target") || users=""
+        users=$(users_of "$target") || users="unknown (cannot list running processes)"
         ((SECONDS < until)) || break
         if [[ -n $users && $users != "$told" ]]; then warn "$target is in use by $users; trying again"; told=$users; fi
         sleep 0.5
@@ -482,23 +495,51 @@ drop_stub() {
     rmdir -- "./$1"
 }
 
+bind_flags() { # dir-on-card (relative)
+    local target=${1#"$OFFDIR/"}
+    if [[ " ${EXEC_TARGETS[*]} " == *" ${target%%/*} "* ]]; then echo nosuid,nodev,exec; else echo nosuid,nodev,noexec; fi
+}
+
+# Only replace a bind belonging to this record. An unrelated mount is never ours to release.
+check_bind() { # mount_at-line source rel inode
+    local line=$1 src=$2 rel=$3 ino=$4 flags id mm root rest
+    one_line "$line" || return 1
+    read -r id mm root rest <<< "$line"
+    [[ $mm == "$CARD_MM" && $root == "/$rel" ]] || return 1
+    flags=$(bind_flags "$rel")
+    if [[ $(kind_of "$src") != privileged ]] && card_dir "$rel" &&
+        [[ $(stat -c %i -- "$MNT/$rel") == "$ino" ]] && has_flags "$id" "$flags"; then
+        return 0
+    fi
+    warn "$src has the wrong folder or lacks $flags; detaching it"
+    anchor "$src" && [[ $(mount_at "$src") == "$line" ]] && umount -- "/proc/self/cwd/${src##*/}" ||
+        { warn "$src could not be unmounted"; return 1; }
+    attach "$src" "$rel" "$ino"
+}
+
+# Return 1 when the folder is detached, 2 if a possibly unsafe mount remains.
 attach() { # source rel inode: bind the card folder over the stub
-    local src=$1 rel=$2 ino=$3 name=${1##*/} flags=nosuid,nodev,noexec line id mm root rest target
-    target=${rel#"$OFFDIR/"}
-    if [[ " ${EXEC_TARGETS[*]} " == *" ${target%%/*} "* ]]; then flags=nosuid,nodev,exec; fi
+    local src=$1 rel=$2 ino=$3 name=${1##*/} flags line id mm root rest failed=0
+    flags=$(bind_flags "$rel")
     [[ $(kind_of "$src") != privileged ]] || { warn "$src is run by root and cannot be trusted from a card"; return 1; }
     card_dir "$rel" || { warn "$MNT/$rel is missing or not protected by root"; return 1; }
     [[ $(stat -c %i -- "$MNT/$rel") == "$ino" ]] || { warn "$MNT/$rel is not the folder that was offloaded"; return 1; }
     anchor "$src" || return 1
     is_stub "$name" || { warn "$src is not the empty stub left by offload"; return 1; }
     same_card || { warn "the card changed"; return 1; }
-    mount -c --bind -o "$flags" -- "$MNT/$rel" "/proc/self/cwd/$name" || return 1
-    if line=$(mount_at "$src") && one_line "$line"; then
+    # Even a failed option remount can leave the initial bind in place.
+    mount -c --bind -o "$flags" -- "$MNT/$rel" "/proc/self/cwd/$name" || failed=1
+    if line=$(mount_at "$src"); then
+        [[ -n $line ]] || return 1
+        one_line "$line" || return 2
         read -r id mm root rest <<< "$line"
-        if [[ $mm == "$CARD_MM" && $root == "/$rel" ]] && has_flags "$id" "$flags"; then return 0; fi
+        [[ $mm == "$CARD_MM" && $root == "/$rel" ]] || return 2
+        if ((failed == 0)) && has_flags "$id" "$flags"; then return 0; fi
+    elif ((failed)); then
+        return 2
     fi
-    warn "$src did not end up on the card, or without the flags $flags"
-    umount -- "/proc/self/cwd/$name" || true
+    warn "$src was mounted without the flags $flags or could not be verified"
+    umount -- "/proc/self/cwd/$name" || { warn "$src could not be unmounted"; return 2; }
     return 1
 }
 
@@ -508,8 +549,16 @@ apply_binds() {
     while IFS='|' read -r t u src rel ino; do
         [[ -n $t && $u == "$CARD_UUID" ]] || continue
         line=$(mount_at "$src") || die "cannot read the mount table"
-        [[ -z $line ]] || continue
-        if attach "$src" "$rel" "$ino"; then note "$t attached: $src"; else warn "$t not attached: $src"; fi
+        if [[ -n $line ]]; then
+            check_bind "$line" "$src" "$rel" "$ino" || die "cannot verify the mount at $src"
+            continue
+        fi
+        if attach "$src" "$rel" "$ino"; then
+            note "$t attached: $src"
+        else
+            [[ $? == 1 ]] || die "cannot verify the mount at $src"
+            warn "$t not attached: $src"
+        fi
     done <<< "$all"
     cd /
 }
@@ -535,12 +584,48 @@ secure_card() { # ext4: root keeps the top of the card, the user gets data/
 
 # A mount without $RUNSTATE belongs to nobody: unmount would refuse it and the card could not be used until a reboot.
 undo_mount() { # reason
+    trap - EXIT INT TERM HUP
     if umount -- "$MNT"; then rm -f -- "$RUNSTATE"; die "$1; not mounted"; else die "$1; $MNT is still mounted, run: sudo umount $MNT"; fi
+}
+
+# A signal or an unplug may interrupt activation before load_card finishes. Match the
+# recorded mount even when the device can no longer answer a probe.
+rollback_mount() {
+    local rc=$? line id mm rest
+    trap '' INT TERM HUP
+    trap - EXIT
+    cd /
+    if ! line=$(mount_at "$MNT"); then
+        warn "cannot verify $MNT; keeping $RUNSTATE"
+    elif [[ -z $line ]]; then
+        rm -f -- "$RUNSTATE"
+    elif read -r id mm rest < "$RUNSTATE" && one_line "$line" &&
+        [[ $line == "$id $mm / $MNT" || ( $id == pending && $line == *" $mm / $MNT" ) ]]; then
+        if release "$line"; then
+            rm -f -- "$RUNSTATE"
+        else
+            warn "could not release $MNT"
+            release_pulled
+        fi
+    else
+        warn "$MNT changed during activation; not touching it"
+    fi
+    exit "$rc"
+}
+
+arm_mount_rollback() {
+    trap rollback_mount EXIT
+    trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
+}
+
+disarm_mount_rollback() {
+    if ((HAVE_LOCK)); then trap release_pulled EXIT; else trap - EXIT; fi
+    trap - INT TERM HUP
 }
 
 cmd_mount() {
     need_root
-    local dev=${1:-} name type uuid cid mm opts line id cur root rest
+    local dev=${1:-} name type uuid cid mm opts line id cur root rest mounted_here=0
     if [[ -z $dev ]]; then dev=$(card_fs_dev) || die "no card in the MicroSD slot"; fi
     name=${dev##*/}
     on_card_controller "$name" || die "$dev is not on the MicroSD controller"
@@ -568,7 +653,9 @@ cmd_mount() {
         prepare_mountpoint
         # Written before the mount exists: whatever stops this process, the next run knows whose mount it is.
         write_runstate pending "$mm" "${uuid:--}" "$cid" "$(service_id)" || die "cannot write $RUNSTATE"
-        mount -t "$type" -o "$opts" -- "$dev" "$MNT" || { rm -f -- "$RUNSTATE"; die "cannot mount $dev"; }
+        mounted_here=1
+        arm_mount_rollback
+        mount -t "$type" -o "$opts" -- "$dev" "$MNT" || die "cannot mount $dev"
         line=$(mount_at "$MNT") || undo_mount "cannot read the mount table"
         read -r id cur root rest <<< "$line"
         one_line "$line" && [[ $cur == "$mm" && $root == / ]] || undo_mount "$MNT does not show $dev after mounting"
@@ -586,12 +673,14 @@ cmd_mount() {
     fi
     if [[ $type == ext4 ]]; then
         if ! secure_card; then
-            if umount -- "$MNT"; then rm -f -- "$RUNSTATE"; fi
-            die "cannot take ownership of the top of the card (read-only or damaged?); not mounted"
+            # Also roll back a reused mount if its root could not be secured.
+            if ((!mounted_here)); then arm_mount_rollback; fi
+            die "cannot take ownership of the top of the card (read-only or damaged?)"
         fi
         load_card
-        apply_binds
     fi
+    if ((mounted_here)); then disarm_mount_rollback; fi
+    if [[ $type == ext4 ]]; then apply_binds; fi
 }
 
 cmd_unmount() {
@@ -680,7 +769,9 @@ cmd_status() {
         dirs=$(target_dirs "$t")
         while IFS= read -r d; do
             for b in backup staging; do
-                if [[ -e $(work_path "$b" "$d") ]]; then warn "$d: interrupted; run 'sudo tb330xu-sd-ssd recover'"; fi
+                if [[ -e $(work_path "$b" "$d") || -e $(work_path "$b" "$d").commit ]]; then
+                    warn "$d: interrupted; run 'sudo tb330xu-sd-ssd recover'"
+                fi
             done
         done <<< "$dirs"
     done
@@ -759,9 +850,13 @@ cmd_format() {
     read -r -p "Type ERASE $name to continue: " answer
     [[ $answer == "ERASE $name" ]] || die "confirmation did not match; nothing changed"
     # Stop the hotplug units first: a late ExecStop must not release the freshly formatted card.
+    trap - EXIT
+    HAVE_LOCK=0
     flock -u 9
     if [[ -d /run/systemd/system ]]; then systemctl stop 'tb330xu-sdcard@*.service'; fi
     flock -w "$LOCK_WAIT" 9 || die "another tb330xu-sd-ssd is running"
+    HAVE_LOCK=1
+    trap release_pulled EXIT
     # The prompt and the unlocked moment may have taken long: check everything again.
     format_guard "$name" "$ident"
     cmd_unmount
@@ -833,22 +928,27 @@ make_leaf() { # kind directory
     if [[ $1 == user ]]; then install -d -m 0700 -o "$DUID" -g "$DGID" -- "$2"; else install -d -m 0700 -o root -g root -- "$2"; fi
 }
 
-# Bring one source directory back to a consistent state. The record is the commit point of both operations:
-#   record    -> the card copy is complete and valid; backup/ and staging/ are leftovers
-#   no record -> backup/ (offload not finished) or staging/ (restore finished copying) is the valid copy
-recover_one() { # source
+# Phase 1 of recovery: restore or re-attach one source directory (fast atomic rename / stub / bind).
+recover_place() { # source
     local src=$1 name=${1##*/} backup staging rec line t u rel ino s id mm root rest valid=""
     backup=$(work_path backup "$src")
     staging=$(work_path staging "$src")
     rec=$(record_of "$src") || return 1
-    [[ -n $rec || -e $backup || -e $staging ]] || return 0
+    [[ -n $rec || -e $backup || -e $staging || -e $staging.commit ]] || return 0
     anchor "$src" || return 1
     line=$(mount_at "$src") || return 1
     if [[ -n $rec ]]; then
-        rm -rf --one-file-system -- "$backup" "$staging" || return 1
-        [[ -z $line ]] || return 0
-        if [[ ! -e ./$name && ! -L ./$name ]]; then make_stub "$name" || return 1; fi
         IFS='|' read -r t u s rel ino <<< "$rec"
+        if [[ -n $line ]]; then
+            [[ $u == "$CARD_UUID" ]] && same_card && check_bind "$line" "$src" "$rel" "$ino"
+            return
+        fi
+        # The rename completed but the record update did not. Never cover the restored directory.
+        if [[ -f $staging.commit && ! -e $staging ]]; then
+            restored_folder "$src" "$staging.commit"
+            return
+        fi
+        if [[ ! -e ./$name && ! -L ./$name ]]; then make_stub "$name" || return 1; fi
         if [[ $u == "$CARD_UUID" ]] && same_card; then attach "$src" "$rel" "$ino" || return 1; fi
         return 0
     fi
@@ -860,7 +960,36 @@ recover_one() { # source
     if [[ -n $valid ]]; then
         drop_stub "$name" && mv -T -- "$valid" "./$name" || return 1
     fi
-    rm -rf --one-file-system -- "$staging"
+    return 0
+}
+
+restored_folder() { # source marker
+    local id
+    [[ -f $2 && ! -L $2 && -d $1 && ! -L $1 ]] && read -r id < "$2" &&
+        [[ -n $id && $(folder_id "$1") == "$id" ]]
+}
+
+# Phase 2: only after every placement has been tried may we spend time deleting trees.
+recover_clean() { # source
+    local src=$1 backup staging rec t u s rel ino
+    backup=$(work_path backup "$src")
+    staging=$(work_path staging "$src")
+    [[ -e $backup || -e $staging || -e $staging.commit ]] || return 0
+    rec=$(record_of "$src") || return 1
+    if [[ -n $rec && -f $staging.commit && ! -e $staging ]]; then
+        restored_folder "$src" "$staging.commit" && forget_record "$src" || return 1
+        IFS='|' read -r t u s rel ino <<< "$rec"
+        if [[ $u == "$CARD_UUID" ]] && same_card && card_dir "$rel" && [[ $(stat -c %i -- "$MNT/$rel") == "$ino" ]]; then
+            rm -rf --one-file-system -- "$MNT/$rel" || warn "could not delete $MNT/$rel"
+        fi
+    fi
+    [[ -n $rec || ! -e $backup ]] || return 1
+    rm -f -- "$staging.commit" || return 1
+    rm -rf --one-file-system -- "$backup" "$staging"
+}
+
+recover_one() { # source
+    recover_place "$1" && recover_clean "$1"
 }
 
 folder_id() { stat -c '%d:%i:%w' -- "$1"; } # ext4 soon reuses the inode of a deleted folder, so add its birth time
@@ -895,6 +1024,7 @@ rollback() {
 # The unit gives up waiting for the lock after LOCK_WAIT seconds. If the card was pulled out while an offload held the
 # lock, nobody else releases it any more.
 release_pulled() {
+    ((HAVE_LOCK)) || return 0
     local id mm rest
     [[ -f $RUNSTATE ]] && read -r id mm rest < "$RUNSTATE" && dev_gone "$mm" || return 0
     cd /
@@ -964,7 +1094,7 @@ cmd_offload() {
 }
 
 restore_dir() { # target source rel inode
-    local t=$1 src=$2 rel=$3 ino=$4 name=${2##*/} dst=$MNT/$3 kind staging line id mm root rest
+    local t=$1 src=$2 rel=$3 ino=$4 name=${2##*/} dst=$MNT/$3 kind staging commit_id line id mm root rest
     kind=$(kind_of "$src")
     staging=$(work_path staging "$src")
     card_dir "$rel" || die "$dst is missing on the card or not protected by root"
@@ -990,17 +1120,24 @@ restore_dir() { # target source rel inode
     same_card && card_dir "$rel" && [[ $(stat -c %i -- "$dst") == "$ino" ]] || die "the card changed"
     copy_verified "$kind" restore "$dst" "$staging" || die "copying from the card failed"
     same_card || die "the card changed"
+    commit_id=$(folder_id "$staging") || die "cannot read $staging"
+    # Persist the folder identity across a power loss between rename and forget_record.
+    printf '%s\n' "$commit_id" > "$staging.commit" && sync -- "$staging.commit" "$WORK/staging" ||
+        die "cannot write $staging.commit"
     drop_stub "$name" || die "cannot remove the stub $src"
+    mv -T -- "$staging" "./$name" || die "cannot put $src back in place"
     forget_record "$src" || die "cannot write $STATE"
-    mv -T -- "$staging" "./$name"
+    rm -f -- "$staging.commit"
     disarm_rollback
-    if same_card && card_dir "$rel"; then rm -rf --one-file-system -- "$dst" || warn "could not delete $dst"; fi
+    if same_card && card_dir "$rel" && [[ $(stat -c %i -- "$dst") == "$ino" ]]; then
+        rm -rf --one-file-system -- "$dst" || warn "could not delete $dst"
+    fi
     note "$t: $src is back on internal storage"
 }
 
 cmd_restore() {
     need_root
-    local t=${1:-} list u src rel ino x
+    local t=${1:-} list u src rel ino x rec
     [[ -n $t && $# -eq 1 ]] || die "usage: restore <target>"
     target_dirs "$t" > /dev/null
     load_card
@@ -1011,6 +1148,9 @@ cmd_restore() {
     while IFS='|' read -r x u src rel ino; do
         [[ $u == "$CARD_UUID" ]] || die "$x is on another card (uuid $u)"
         recover_one "$src" || die "cannot finish the interrupted operation on $src"
+        # Recovery may just have finished this restore after an interrupted rename.
+        rec=$(record_of "$src") || die "$STATE is unreadable or malformed"
+        [[ -n $rec ]] || continue
         restore_dir "$t" "$src" "$rel" "$ino"
     done <<< "$list"
 }
@@ -1018,14 +1158,23 @@ cmd_restore() {
 cmd_recover() {
     need_root
     local t dirs src line failed=0
+    local -a placed=()
     line=$(mount_at "$MNT") || die "cannot read the mount table"
     if [[ -n $line ]]; then load_card; fi
     prepare_work || die "$WORK is not a directory protected by root"
     for t in "${TARGETS[@]}" "${OLD_TARGETS[@]}"; do
         dirs=$(target_dirs "$t")
         while IFS= read -r src; do
-            recover_one "$src" || { warn "$src needs manual attention; its data is on the card or in $WORK"; failed=1; }
+            if recover_place "$src"; then
+                placed+=("$src")
+            else
+                warn "$src needs manual attention; its data is on the card or in $WORK"
+                failed=1
+            fi
         done <<< "$dirs"
+    done
+    for src in "${placed[@]}"; do
+        recover_clean "$src" || { warn "could not clean leftovers for $src in $WORK"; failed=1; }
     done
     cd /
     ((failed == 0)) || exit 1
@@ -1044,7 +1193,8 @@ main() {
             [[ $cmd == unmount ]] || resolve_user
             exec 9> "$LOCK"
             flock -w "$LOCK_WAIT" 9 || die "another tb330xu-sd-ssd is running"
-            [[ $cmd == mount || $cmd == unmount ]] || trap release_pulled EXIT
+            HAVE_LOCK=1
+            [[ $cmd == unmount ]] || trap release_pulled EXIT
             case $cmd in
                 mount) cmd_mount "$@" ;;
                 unmount) cmd_unmount "$@" ;;

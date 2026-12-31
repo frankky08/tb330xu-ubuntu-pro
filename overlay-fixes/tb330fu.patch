@@ -183,10 +183,10 @@ index 56132c2..8704ba1 100755
  cp "$HERE/conn-order-bt.txt" "$OUT/conn/order_bt.txt"
 diff --git a/rootfs/device-policy.py b/rootfs/device-policy.py
 new file mode 100755
-index 0000000..db36021
+index 0000000..abde298
 --- /dev/null
 +++ b/rootfs/device-policy.py
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,89 @@
 +#!/usr/bin/env python3
 +"""device-policy.py POLICY.c OUT.c GROUP_FILE OUT.rules: give the device nodes to Ubuntu's users instead of Android's.
 +
@@ -210,14 +210,19 @@ index 0000000..db36021
 +    ("video*", 0o660, "video"),
 +    ("media*", 0o660, "video"),
 +    ("v4l-subdev*", 0o660, "video"),
-+    ("dma_heap/*", 0o660, "video"),
++    ("dma_heap/*", 0o600, "root"),      # includes secure heaps. Only the two names below are shared
++    ("dma_heap/system", 0o660, "video"),
++    ("dma_heap/system-uncached", 0o660, "video"),
 +    ("input/*", 0o660, "input"),
 +    ("rfkill", 0o660, "netdev"),        # the Wi-Fi and Bluetooth switches of GNOME
 +    ("ttyUSB*", 0o660, "dialout"),
 +    ("ttyACM*", 0o660, "dialout"),
 +    ("ttyC*", 0o600, "root"),           # AT commands to the modem. Ubuntu's own rule would give it to dialout
++    ("ttyS*", 0o600, "root"),
 +    ("bus/usb/*", 0o664, "root"),
 +    ("kvm", 0o660, "kvm"),
++    ("net/tun", 0o600, "root"),
++    ("vsock", 0o600, "root"),
 +    ("vhost-vsock", 0o600, "root"),
 +    ("vfio/*", 0o600, "root"),
 +    ("gzvm", 0o600, "root"),

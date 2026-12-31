@@ -90,6 +90,21 @@ class DevicesTest(unittest.TestCase):
         want = {name: (mode, 0, 0) for name, mode in self.ROOT.items()}
         self.assertEqual(self.devd(*want), want)
 
+    def test_only_the_two_system_heaps_are_available_to_video(self):
+        heaps = ("system-secure", "mtk_svp_page-uncached", "mtk_svp_region-aligned",
+                 "mtk_prot_page-uncached", "mtk_prot_region", "mtk_mm", "unknown")
+        want = {f"dma_heap/{heap}": ("0600", 0, 0) for heap in heaps}
+        for heap in ("system", "system-uncached"):
+            want[f"dma_heap/{heap}"] = ("0660", 0, GROUPS["video"])
+        for policy in (self.devd, self.udev):
+            with self.subTest(policy=policy.__name__):
+                self.assertEqual(policy(*want), want)
+
+    def test_udev_and_devd_agree_on_nodes_opened_by_ubuntu_defaults(self):
+        want = {name: ("0600", 0, 0) for name in ("vsock", "net/tun", "ttyS0", "ttyS12")}
+        self.assertEqual(self.devd(*want), want)
+        self.assertEqual(self.udev(*want), want)
+
     def test_udev_does_not_open_the_modem_again(self):
         # Ubuntu's 50-udev-default.rules gives tty[A-Z]*[0-9] to dialout.
         self.assertEqual(self.udev("ttyC0", "vhost-vsock"), {"ttyC0": ("0600", 0, 0), "vhost-vsock": ("0600", 0, 0)})

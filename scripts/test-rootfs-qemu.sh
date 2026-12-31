@@ -296,6 +296,8 @@ compgen -G '/etc/systemd/zram-generator.conf.d/*.conf' >/dev/null ||
     [[ -s /etc/systemd/zram-generator.conf || -s /etc/default/zramswap ||
        -s /etc/systemd/system/tb330fu-zram.service ]] || fail 'missing ZRAM config'
 [[ -s /etc/sysctl.d/99-tb330xu-perf.conf ]] || fail 'missing performance sysctl'
+if systemctl --root=/ is-enabled --quiet systemd-networkd-wait-online.service; then fail 'boot waits for a USB network link'; fi
+grep -Fq device-policy.py /usr/local/sbin/tb330fu-devd || fail 'tb330fu-devd lacks the /dev/fuse and /dev/rtc0 rules'
 command -v earlyoom >/dev/null || fail 'missing earlyoom'
 systemctl --root=/ is-enabled --quiet earlyoom.service || fail 'earlyoom is not enabled'
 

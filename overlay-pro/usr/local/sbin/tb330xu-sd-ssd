@@ -5,7 +5,8 @@
 # data/ belongs to the desktop user. Every path is checked component by component without following
 # symlinks, and nothing privileged (setuid, setgid, capabilities, ACLs, xattrs) comes back from the card.
 # Not covered: somebody editing the card in another computer. Offloaded programs are not authenticated, so only
-# programs that run with the user's rights may live there. Waydroid may not: root runs its images and LXC hooks.
+# programs that belong to the user may live there. Waydroid may not: root runs its images and LXC hooks. Flatpak may not:
+# /var/lib/flatpak holds the programs of every account.
 set -euo pipefail
 
 MNT=/mnt/sdcard
@@ -22,11 +23,12 @@ SYSBLOCK=/sys/class/block
 SYSDEV=/sys/dev/block
 DEVDIR=/dev
 PROC=/proc
-TARGETS=(flatpak steam fex projects)
+TARGETS=(steam fex projects)            # what offload accepts
+OLD_TARGETS=(flatpak)                   # offloaded by an earlier version: may still be attached, restored and recovered
 
 DUSER="" DUID="" DGID="" DHOME=""                             # set by resolve_user
 CARD_ID="" CARD_MM="" CARD_DEV="" CARD_CID="" CARD_UUID=""   # set by load_card
-RB_TARGET="" RB_SRC="" RB_PARTIAL=""                         # running offload/restore
+RB_TARGET="" RB_SRC="" RB_PARTIAL="" RB_ID=""                # running offload/restore
 
 die() { echo "tb330xu-sd-ssd: $*" >&2; exit 1; }
 note() { echo "tb330xu-sd-ssd: $*"; }
@@ -327,7 +329,7 @@ forget_record() { # source
 
 target_dirs() { # directories moved by each target
     case $1 in
-        flatpak)  echo /var/lib/flatpak ;;
+        flatpak)  echo /var/lib/flatpak ;;    # only restore, recover and the format check get here
         steam)    echo "$DHOME/.local/share/Steam" ;;
         fex)      echo "$DHOME/.fex-emu" ;;
         projects) echo "$DHOME/Projects" ;;
@@ -340,7 +342,7 @@ target_dirs() { # directories moved by each target
 # may still be on a card.
 guard_dirs() {
     local t
-    for t in "${TARGETS[@]}"; do target_dirs "$t"; done
+    for t in "${TARGETS[@]}" "${OLD_TARGETS[@]}"; do target_dirs "$t"; done
     echo /var/lib/waydroid
     echo "$DHOME/.local/share/waydroid"
 }
@@ -476,6 +478,11 @@ secure_card() { # ext4: root keeps the top of the card, the user gets data/
     chown -h "$DUID:$DGID" "$d"
 }
 
+# A mount without $RUNSTATE belongs to nobody: unmount would refuse it and the card could not be used until a reboot.
+undo_mount() { # reason
+    if umount -- "$MNT"; then die "$1; not mounted"; else die "$1; $MNT is still mounted, run: sudo umount $MNT"; fi
+}
+
 cmd_mount() {
     need_root
     local dev=${1:-} name type uuid cid mm opts line id cur root rest
@@ -505,10 +512,10 @@ cmd_mount() {
     if [[ -z $line ]]; then
         prepare_mountpoint
         mount -t "$type" -o "$opts" -- "$dev" "$MNT"
-        line=$(mount_at "$MNT") || die "cannot read the mount table"
+        line=$(mount_at "$MNT") || undo_mount "cannot read the mount table"
         read -r id cur root rest <<< "$line"
-        one_line "$line" && [[ $cur == "$mm" && $root == / ]] || die "$MNT does not show $dev after mounting"
-        write_runstate "$id" "$mm" "${uuid:--}" "$cid" "$(service_id)" || { umount -- "$MNT"; die "cannot write $RUNSTATE"; }
+        one_line "$line" && [[ $cur == "$mm" && $root == / ]] || undo_mount "$MNT does not show $dev after mounting"
+        write_runstate "$id" "$mm" "${uuid:--}" "$cid" "$(service_id)" || undo_mount "cannot write $RUNSTATE"
         note "mounted $dev ($type) on $MNT"
     else
         one_line "$line" && [[ $cur == "$mm" && $root == / ]] || die "$MNT already holds another filesystem"
@@ -611,7 +618,7 @@ cmd_status() {
         if ! line=$(mount_at "$src"); then state=unknown; elif [[ -n $line ]]; then state=attached; else state=DETACHED; fi
         note "offload $t: $src [$state] (card uuid $u)"
     done <<< "$recs"
-    for t in "${TARGETS[@]}"; do
+    for t in "${TARGETS[@]}" "${OLD_TARGETS[@]}"; do
         while IFS= read -r d; do
             for b in backup staging; do
                 if [[ -e $(work_path "$b" "$d") ]]; then warn "$d: interrupted; run 'sudo tb330xu-sd-ssd recover'"; fi
@@ -801,14 +808,25 @@ recover_one() { # source
     rm -rf --one-file-system -- "$staging"
 }
 
+folder_id() { stat -c '%d:%i:%w' -- "$1"; } # ext4 soon reuses the inode of a deleted folder, so add its birth time
+
+# Is the very folder that offload started with back in its place? Moving it to backup/ and back keeps its identity, while
+# a stub, a mount or a folder that somebody else created has another one.
+original_is_back() { anchor "$RB_SRC" && [[ -n $RB_ID && $(folder_id "./${RB_SRC##*/}") == "$RB_ID" ]]; }
+
 rollback() {
     local rc=$? rec
-    trap - EXIT INT TERM
+    trap '' INT TERM HUP                # another Ctrl-C or a lost terminal must not stop the way back halfway
+    trap - EXIT
     ((rc)) || rc=1
     if recover_one "$RB_SRC" && rec=$(record_of "$RB_SRC"); then
-        # Delete a partial card copy only when it is certain that the data is back on internal storage.
-        if [[ -z $rec && -n $RB_PARTIAL ]] && same_card && card_dir "$RB_PARTIAL"; then
-            rm -rf --one-file-system -- "${MNT:?}/$RB_PARTIAL"
+        if [[ -z $rec && -n $RB_PARTIAL ]]; then
+            if ! original_is_back; then
+                echo "tb330xu-sd-ssd: $RB_TARGET stopped; $RB_SRC is not the original folder any more." \
+                    "The copy on the card may be the only one and was kept: $MNT/$RB_PARTIAL" >&2
+                exit "$rc"
+            fi
+            if same_card && card_dir "$RB_PARTIAL"; then rm -rf --one-file-system -- "${MNT:?}/$RB_PARTIAL"; fi
         fi
         echo "tb330xu-sd-ssd: $RB_TARGET stopped; no data was lost, $RB_SRC is usable" >&2
     else
@@ -816,11 +834,15 @@ rollback() {
     fi
     exit "$rc"
 }
-arm_rollback() { RB_TARGET=$1 RB_SRC=$2 RB_PARTIAL=$3; trap rollback EXIT; trap 'exit 130' INT TERM; }
-disarm_rollback() { trap - EXIT INT TERM; RB_TARGET="" RB_SRC="" RB_PARTIAL=""; }
+arm_rollback() { # what, source [, unfinished copy on the card, folder_id of the source]
+    RB_TARGET=$1 RB_SRC=$2 RB_PARTIAL=${3:-} RB_ID=${4:-}
+    trap rollback EXIT
+    trap 'trap "" INT TERM HUP; exit 130' INT TERM HUP
+}
+disarm_rollback() { trap - EXIT INT TERM HUP; RB_TARGET="" RB_SRC="" RB_PARTIAL="" RB_ID=""; }
 
 offload_dir() { # target source
-    local t=$1 src=$2 name=${2##*/} rel dst kind backup rec ino
+    local t=$1 src=$2 name=${2##*/} rel dst kind backup rec ino id
     rel=$OFFDIR/$t/${src//\//_}
     dst=$MNT/$rel
     kind=$(kind_of "$src")
@@ -840,7 +862,8 @@ offload_dir() { # target source
     need_free "$src" "$MNT"
     same_card || die "the card changed; nothing changed"
     make_card_parents "$rel" || die "$MNT/$OFFDIR is not protected by root; not using it"
-    arm_rollback "offload $t" "$src" "$rel"
+    id=$(folder_id "./$name") || die "cannot read $src"
+    arm_rollback "offload $t" "$src" "$rel" "$id"
     make_leaf "$kind" "$dst"
     copy_verified "$kind" offload "$src" "$dst" || die "copying to the card failed"
     # Detach the original from its path, then compare again: this catches writes made during the first copy.
@@ -861,6 +884,7 @@ cmd_offload() {
     need_root
     local t=${1:-} type src dirs
     [[ -n $t && $# -eq 1 ]] || die "usage: offload <target>"
+    [[ $t != flatpak ]] || die "flatpak must stay on internal storage: it holds programs of every account, and a card can be changed elsewhere"
     dirs=$(target_dirs "$t")
     load_card
     type=$(probe TYPE "$CARD_DEV") || die "cannot read $CARD_DEV"
@@ -890,7 +914,7 @@ restore_dir() { # target source rel inode
     ensure_idle "$src"
     ensure_idle "$dst"
     need_free "$dst" "$WORK"
-    arm_rollback "restore $t" "$src" ""
+    arm_rollback "restore $t" "$src"
     make_leaf "$kind" "$staging"
     copy_verified "$kind" restore "$dst" "$staging" || die "copying from the card failed"
     if [[ -n $line ]]; then release "$line" || die "$src is busy: close the programs using it"; fi
@@ -930,7 +954,7 @@ cmd_recover() {
     line=$(mount_at "$MNT") || die "cannot read the mount table"
     if [[ -n $line ]]; then load_card; fi
     prepare_work || die "$WORK is not a directory protected by root"
-    for t in "${TARGETS[@]}"; do
+    for t in "${TARGETS[@]}" "${OLD_TARGETS[@]}"; do
         dirs=$(target_dirs "$t")
         while IFS= read -r src; do
             recover_one "$src" || { warn "$src needs manual attention; its data is on the card or in $WORK"; failed=1; }

@@ -161,7 +161,7 @@ sudo tb330xu-sd-ssd format-ext4 --yes-destroy-data
 
 ### Offload / Restore (เฉพาะ `ext4`)
 
-Target: `flatpak`, `steam`, `fex`, `projects`
+Target: `steam`, `fex`, `projects`
 
 ```bash
 sudo tb330xu-sd-ssd offload projects
@@ -170,6 +170,7 @@ sudo tb330xu-sd-ssd recover           # ถ้าถูกขัดจังห�
 ```
 
 - ปิดโปรแกรมที่ใช้โฟลเดอร์นั้นก่อนย้าย และสั่ง `restore` ก่อนฟอร์แมตการ์ดที่มีข้อมูล offload
+- `flatpak` ย้ายลงการ์ดไม่ได้แล้ว เพราะ `/var/lib/flatpak` เก็บโปรแกรมของทุกบัญชี และการ์ดถอดไปแก้ที่เครื่องอื่นได้ ถ้าเคยย้ายไว้ยังใช้ `restore flatpak` และ `recover` ได้
 - `waydroid` ถูกถอดออกจากเป้าหมาย offload เพื่อความปลอดภัย (root รันไฟล์อิมเมจของมัน) และการ์ดที่มี record เก่าของ `waydroid` จะถูกป้องกันไม่ให้ `format-ext4` ลบทับโดยไม่ตั้งใจ
 
 ## สถานะการยืนยัน & ความเสี่ยงคงเหลือ
@@ -178,6 +179,6 @@ sudo tb330xu-sd-ssd recover           # ถ้าถูกขัดจังห�
 - **ตรวจแล้วในซอร์ส + CI/QEMU Gate + GKI VM Harness:** commit `3fa809c` ผ่าน GitHub Actions + QEMU Gate run `52700072881` แล้ว และชุดแพตช์ Phase 2 ปิดช่องโหว่จาก Pre-Flash Tiger Team Audit ทั้ง GKI non-`devtmpfs` udev/ZRAM, GDM GPU fallback + greeter power/idle, active slot `a/b`, FAT32 `utf8`, และ `tb330xu-powersave`
 - **ต้องรันบน CI & ทดสอบบน TB330XU จริง:** หลัง push commit ของ Phase 2 ต้องรอให้ GitHub Actions + QEMU Gate เขียวอีกครั้ง จากนั้นจึงทดสอบบนเครื่อง TB330XU จริง (สำรองพาร์ทิชันก่อนทุกครั้ง)
 - **ความเสี่ยงคงเหลือที่ต้องตระหนัก:**
-  - `/var/lib/flatpak` เมื่อ offload ลงการ์ดถอดได้อาจถูกแก้ไขจากคอมพิวเตอร์เครื่องอื่นก่อนเสียบกลับ
+  - โปรแกรมใน `steam` และ `fex` ที่ offload ลงการ์ดถอดได้ อาจถูกแก้ไขจากคอมพิวเตอร์เครื่องอื่นก่อนเสียบกลับ (รันด้วยสิทธิ์ผู้ใช้ ไม่ใช่ root)
   - ข้อมูลที่แอปแอบเขียนหลังรอบตรวจ checksum สุดท้ายก่อนสลับโฟลเดอร์ใน `offload`/`restore` อาจตกหล่น (จึงต้องปิดแอปก่อนรันเสมอ)
   - S3 `suspend` ถูกปิดไว้เป็นค่าเริ่มต้นทั้งหน้า GDM, เดสก์ท็อป และฝาพับแม่เหล็ก (`HandleLidSwitch=lock`) จนกว่าจะยืนยันการปลุกเครื่องบนฮาร์ดแวร์จริง

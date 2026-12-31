@@ -42,6 +42,8 @@ PACKAGES=(
     gdm3 gnome-shell gnome-session gnome-control-center dbus-user-session
     firefox firefox-l10n-th nautilus gnome-terminal gnome-software gnome-calculator file-roller
     gnome-system-monitor gnome-tweaks gnome-shell-extension-manager packagekit bubblewrap
+    # only recommended by the desktop packages: keyring unlock at login, realtime audio, on-screen keyboard, home folders
+    libpam-gnome-keyring rtkit at-spi2-core xdg-user-dirs
     # performance and MicroSD
     systemd-zram-generator earlyoom rsync fdisk e2fsprogs exfatprogs dosfstools util-linux
 )
@@ -52,7 +54,9 @@ BLOAT=(snapd gnome-software-plugin-snap epiphany-browser ibus-libpinyin language
 KEEP_RE='^(network-manager|modemmanager|bluez|pipewire|wireplumber|alsa|upower|udev|systemd|gdm3|gnome-shell|libgl1-mesa-dri|mesa)'
 # Optional services that the tablet does not need. Hardware services are deliberately not listed.
 PRUNE_UNITS=(snapd.service snapd.socket snapd.seeded.service cups.service cups.socket cups.path cups-browsed.service
-    avahi-daemon.service avahi-daemon.socket apport.service whoopsie.service motd-news.timer man-db.timer)
+    avahi-daemon.service avahi-daemon.socket apport.service whoopsie.service motd-news.timer man-db.timer
+    # networkd only runs the USB link: this waits for a cable. NetworkManager-wait-online stays.
+    systemd-networkd-wait-online.service)
 
 TB_HOME="" TB_GROUP=""      # set by resolve_account
 MOUNTED=()
@@ -525,6 +529,15 @@ GREETER
     own_root etc/gdm3/greeter.dconf-defaults
 }
 
+prune_units() {
+    local conf
+    for conf in "${PRUNE_UNITS[@]}"; do
+        if [[ -e $R/usr/lib/systemd/system/$conf || -e $R/lib/systemd/system/$conf ]]; then
+            systemctl --root="$R" disable "$conf"
+        fi
+    done
+}
+
 configure_system() {
     local d conf
 
@@ -571,11 +584,7 @@ configure_system() {
     if [[ -e $R/usr/lib/systemd/system/NetworkManager.service || -e $R/lib/systemd/system/NetworkManager.service ]]; then
         systemctl --root="$R" enable NetworkManager.service
     fi
-    for conf in "${PRUNE_UNITS[@]}"; do
-        if [[ -e $R/usr/lib/systemd/system/$conf || -e $R/lib/systemd/system/$conf ]]; then
-            systemctl --root="$R" disable "$conf"
-        fi
-    done
+    prune_units
 
     in_root dconf update
     verify_thai_input

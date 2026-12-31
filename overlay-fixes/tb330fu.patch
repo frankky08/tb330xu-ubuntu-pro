@@ -1,5 +1,5 @@
 diff --git a/rootfs/build-rootfs.sh b/rootfs/build-rootfs.sh
-index e9bf293..8b8b1d8 100755
+index e9bf293..523790d 100755
 --- a/rootfs/build-rootfs.sh
 +++ b/rootfs/build-rootfs.sh
 @@ -58,7 +58,12 @@ EOF
@@ -16,7 +16,7 @@ index e9bf293..8b8b1d8 100755
  [ -n "${TB_WITH_PLASMA:-}" ] && pk="$pk $(grep -v -E '^\s*(#|$)' "$TB_ROOT/rootfs/packages-plasma.txt" | tr '\n' ' ')"
  sh_chroot apt-get update
  # shellcheck disable=SC2086
-@@ -72,17 +77,23 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
+@@ -72,42 +77,90 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
      install -d -m 0700 -o 1000 -g 1000 "$R/home/$TB_USER/.ssh"
      install -m 0600 -o 1000 -g 1000 "$TB_SSH_PUBKEY" "$R/home/$TB_USER/.ssh/authorized_keys"
  fi
@@ -44,8 +44,15 @@ index e9bf293..8b8b1d8 100755
 +printf 'TB_USER=%s\nTB_DRM_MODE=%s\n' "$TB_USER" "${TB_DRM_MODE:-simpledrm}" > "$R/etc/default/tb330xu"
  # tb330fu-devd: the vendor kernel has no devtmpfs, this daemon creates the device nodes from uevents (upstream sources, GPL-3.0-or-later)
  [ -f "$TB_UPSTREAM/src/devd/tb330fu-devd.c" ] || die "upstream sources missing (scripts/kernel/fetch-upstream.sh)"
- aarch64-linux-gnu-gcc -static -O2 -g0 -std=c11 -Wall -Wextra -Wpedantic "$TB_UPSTREAM/src/devd/tb330fu-devd.c" "$TB_UPSTREAM/src/devd/generated_ueventd_policy.c" -o "$R/usr/local/sbin/tb330fu-devd"
-@@ -91,23 +102,60 @@ install -d "$R/usr/share/tb330fu"
+-aarch64-linux-gnu-gcc -static -O2 -g0 -std=c11 -Wall -Wextra -Wpedantic "$TB_UPSTREAM/src/devd/tb330fu-devd.c" "$TB_UPSTREAM/src/devd/generated_ueventd_policy.c" -o "$R/usr/local/sbin/tb330fu-devd"
++DEVD_POLICY="$TB_UPSTREAM/src/devd/generated_ueventd_policy.c"
++if [ "${TB_XU_ROOTFS:-0}" = 1 ]; then
++    python3 "$TB_ROOT/rootfs/device-policy.py" "$DEVD_POLICY" "$TB_ROOTFS_WORK/device-policy.c"
++    DEVD_POLICY="$TB_ROOTFS_WORK/device-policy.c"
++fi
++aarch64-linux-gnu-gcc -static -O2 -g0 -std=c11 -Wall -Wextra -Wpedantic -I "$TB_UPSTREAM/src/devd" "$TB_UPSTREAM/src/devd/tb330fu-devd.c" "$DEVD_POLICY" -o "$R/usr/local/sbin/tb330fu-devd"
+ install -d "$R/usr/share/tb330fu"
+ [ -f "$TB_KDATA/boot-debug/config" ] && install -m 0644 "$TB_KDATA/boot-debug/config" "$R/usr/share/tb330fu/kernel-config.row074"
  
  note "6. kernel modules built by this project"
  M=$R/usr/lib/tb330fu/modules; install -d "$M" "$R/usr/lib/tb330fu/cpufreq"
@@ -152,6 +159,40 @@ index 56132c2..8704ba1 100755
  cp "$HERE/audio-order.txt" "$OUT/audio/order.txt"
  cp "$HERE/conn-order.txt" "$OUT/conn/order.txt"
  cp "$HERE/conn-order-bt.txt" "$OUT/conn/order_bt.txt"
+diff --git a/rootfs/device-policy.py b/rootfs/device-policy.py
+new file mode 100755
+index 0000000..b993d15
+--- /dev/null
++++ b/rootfs/device-policy.py
+@@ -0,0 +1,28 @@
++#!/usr/bin/env python3
++"""device-policy.py POLICY.c OUT.c: add the rules that Ubuntu needs to the device rights of tb330fu-devd.
++
++tb330fu-devd applies Android's ueventd rules, also when a device reports a change later on, so a udev rule or a chmod after
++boot does not last. The last matching rule wins, therefore these go to the end of the table."""
++import sys
++
++RULES = [
++    ("/dev/fuse", 0o666, 0, 0),     # Android has no rule for it. Flatpak and AppImage mount as the user
++    ("/dev/rtc0", 0o600, 0, 0),     # Android gives it to uid 1000 (system), which is the desktop account here
++]
++
++source, out = sys.argv[1:]
++with open(source) as f:
++    text = f.read()
++name = "const struct dev_policy tb_dev_policy[] = {\n"
++start = text.find(name)
++end = text.find("};\nconst size_t tb_dev_policy_count = ", start)
++if text.count(name) != 1 or end < 0:
++    sys.exit(f"{source}: tb_dev_policy is not where it was, check the rules in {sys.argv[0]}")
++rows = text[start + len(name):end].splitlines()
++count = f"tb_dev_policy_count = {len(rows)}u;"
++if text.count(count) != 1:
++    sys.exit(f"{source}: tb_dev_policy_count does not match the table")
++extra = "".join(f' {{"{path}","device-policy.py",{mode}u,{uid},{gid},0u}},\n' for path, mode, uid, gid in RULES)
++text = text[:end] + extra + text[end:]
++with open(out, "w") as f:
++    f.write(text.replace(count, f"tb_dev_policy_count = {len(rows) + len(RULES)}u;"))
 diff --git a/rootfs/make-image.sh b/rootfs/make-image.sh
 index edd770d..0dda7f7 100755
 --- a/rootfs/make-image.sh
@@ -290,6 +331,19 @@ index 7c2db53..556e81b 100755
 +systemd-run --quiet --unit=tb330fu-audio-guard-clear --on-active=120 \
 +    /bin/sh -c "rm -f $D/audio-started && sync" || { rm -f "$D/audio-started" && sync || exit 1; }
  exit 0
+diff --git a/rootfs/overlay/usr/libexec/tb330fu-conn.sh b/rootfs/overlay/usr/libexec/tb330fu-conn.sh
+index f579e62..f9146ac 100755
+--- a/rootfs/overlay/usr/libexec/tb330fu-conn.sh
++++ b/rootfs/overlay/usr/libexec/tb330fu-conn.sh
+@@ -70,6 +70,8 @@ fi
+ 
+ # 5. Bluetooth
+ for m in bluetooth btbcm btqca hci_uart; do ins "$C/$m.ko" || exit 1; done
++# headset microphone (RFCOMM) and Classic keyboards and mice (HIDP); this kernel does not load modules on demand
++for m in rfcomm hidp; do ins "$C/$m.ko"; done
+ ins "$C/bt_drv_connac1x.ko" || exit 1
+ systemctl start --no-block tb330fu-btd.service
+ [ -c /dev/rfkill ] && chmod 0666 /dev/rfkill
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
 index 68acc9c..2ef23bb 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
@@ -607,6 +661,26 @@ index e64754c..cc71a77 100755
          now = time.monotonic()
          if now - last_poll >= 0.1:
              last_poll = now
+diff --git a/rootfs/vendor/conn-modules.list b/rootfs/vendor/conn-modules.list
+index 6d894e9..d4b4ccf 100644
+--- a/rootfs/vendor/conn-modules.list
++++ b/rootfs/vendor/conn-modules.list
+@@ -16,3 +16,5 @@ bluetooth
+ btbcm
+ btqca
+ hci_uart
++rfcomm
++hidp
+diff --git a/rootfs/vendor/conn-order-bt.txt b/rootfs/vendor/conn-order-bt.txt
+index 1838891..372b4ea 100644
+--- a/rootfs/vendor/conn-order-bt.txt
++++ b/rootfs/vendor/conn-order-bt.txt
+@@ -2,3 +2,5 @@ bluetooth
+ btbcm
+ btqca
+ hci_uart
++rfcomm
++hidp
 diff --git a/scripts/build-busybox.sh b/scripts/build-busybox.sh
 index 098d724..19c1553 100755
 --- a/scripts/build-busybox.sh

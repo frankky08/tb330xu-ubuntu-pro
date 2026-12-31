@@ -7,6 +7,30 @@ index 872cd56..668e4ba 100644
  PAN_MESA_DEBUG=noafbc
  MUTTER_DEBUG_DISABLE_HW_CURSORS=1
  MUTTER_DEBUG_USE_KMS_MODIFIERS=0
+diff --git a/overlay/etc/pipewire/pipewire.conf.d/99-tb330xu-speakers.conf b/overlay/etc/pipewire/pipewire.conf.d/99-tb330xu-speakers.conf
+index 16d2625..3ca3514 100644
+--- a/overlay/etc/pipewire/pipewire.conf.d/99-tb330xu-speakers.conf
++++ b/overlay/etc/pipewire/pipewire.conf.d/99-tb330xu-speakers.conf
+@@ -1,3 +1,4 @@
++# nofail: without it PipeWire does not start at all for an account that may not open the sound card (the login screen).
+ context.objects = [
+     {   factory = adapter
+         args = {
+@@ -13,6 +14,7 @@ context.objects = [
+             priority.session       = 1000
+             priority.driver        = 1000
+         }
++        flags = [ nofail ]
+     }
+     {   factory = adapter
+         args = {
+@@ -28,5 +30,6 @@ context.objects = [
+             priority.session       = 1000
+             priority.driver        = 1000
+         }
++        flags = [ nofail ]
+     }
+ ]
 diff --git a/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf b/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf
 index 591a1f2..d456a44 100644
 --- a/overlay/etc/systemd/system/gdm.service.d/10-panfrost.conf

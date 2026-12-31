@@ -73,6 +73,18 @@ class ProLayerTest(unittest.TestCase):
                 self.assertIn("time zone", self.step("set_timezone", expected=1, TB_TZ=bad))
                 self.assertEqual(self.zone(), before)
 
+    def test_only_one_service_decides_that_the_network_is_up(self):
+        # networkd only runs the USB link and would wait for a cable. NetworkManager has the Wi-Fi.
+        units = self.root / "usr/lib/systemd/system"
+        wants = self.root / "etc/systemd/system/network-online.target.wants"
+        units.mkdir(parents=True)
+        wants.mkdir(parents=True)
+        for name in ("systemd-networkd-wait-online.service", "NetworkManager-wait-online.service"):
+            (units / name).write_text("[Service]\nExecStart=/bin/true\n[Install]\nWantedBy=network-online.target\n")
+            (wants / name).symlink_to(f"/usr/lib/systemd/system/{name}")
+        self.step("prune_units")
+        self.assertEqual([path.name for path in wants.iterdir()], ["NetworkManager-wait-online.service"])
+
 
 if __name__ == "__main__":
     unittest.main()

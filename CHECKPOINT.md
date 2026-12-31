@@ -45,6 +45,10 @@
 - **OTG กับ charger แย่งจังหวะ:** OTG เขียนผลลง `/run/tb330fu-otg.state` (`loading`, `loaded`, `failed …`, `skipped …`) และจบด้วย error ถ้ามีโมดูลโหลดไม่ผ่าน `tb330xu-charger` รอผลนี้ได้ถึง 180 วินาที และล้มทันทีพร้อมเหตุผลเมื่อ chain ถูกข้าม สคริปต์ไม่แตะ `/sys/class/tcpc` แล้ว
 - **เซนเซอร์และกล้องไม่ขึ้น (H4):** `tb330xu-hw-extras.sh` ไม่โหลด `tb330xu_backlight.ko` แล้ว เพราะ simpledrm ไม่มี `soc:mtk_leds` (แสงหน้าจอใช้ `tb330fu_bl`) ขั้นตอนที่เหลือจึงรันต่อได้ โมดูลชุดนี้ยังไม่เคยโหลดบนเครื่องจริง จึงเพิ่ม crash guard: `/var/lib/tb330fu/hw-extras-started` ข้ามหนึ่งบูตหลังเครื่องตาย และ `/var/lib/tb330fu/no-hw-extras` สำหรับปิดถาวร
 - **หาสาเหตุปิดเครื่องช้า (H2, H3, M8):** cmdline สั่ง log ไป kmsg แล้ว journald ทิ้งข้อความของ systemd จึงตั้ง `ManagerEnvironment=SYSTEMD_LOG_TARGET=journal-or-kmsg` และเก็บ journal ถาวรไม่เกิน 1G เขียนลงดิสก์ทุก 30 วินาที **ยังไม่ลด `TimeoutStopSec`** จนกว่า journal จะระบุชื่อ unit ที่ค้าง
+- **M1–M6:** PipeWire ใช้ `nofail` กับลำโพงและไมค์ของเครื่อง, `tb330fu-devd` ให้ `/dev/fuse` เป็น 0666 และ `/dev/rtc0` เป็นของ root (`rootfs/device-policy.py` ตอน build), เพิ่ม `libpam-gnome-keyring rtkit at-spi2-core xdg-user-dirs`, ปิด `systemd-networkd-wait-online`, โหลด `rfcomm` กับ `hidp` ก่อน Bluetooth adapter ขึ้น (CRC ตรงกับ kernel ที่แฟลชแล้วครบทุก symbol)
+- **`tb330xu-sd-ssd`:** ไม่รับ `offload flatpak`, Ctrl-C ซ้ำหรือ terminal หลุดไม่ตัด rollback กลางทาง, ไม่ลบสำเนาบนการ์ดถ้าโฟลเดอร์เดิมไม่ได้กลับมาจริง และ unmount เองเมื่อตรวจหลัง mount ไม่ผ่าน
+- **ไม่อยู่ในชุดนี้:** DTB/`cd-gpios`, kernel cmdline, `TimeoutStopSec`, DMA ของ simpledrm (M7), LTE (M9)
+- **Test ในเครื่อง:** `overlay-fixes/tests/test_pro_layer.py`, `test_sd_ssd.py`, `test-otg.py <FU_TREE>`, `test-hw-extras.py <XU_TREE>`, `test-devices.py <FU_TREE> <DEVD_SRC>` CI ยังไม่รันไฟล์ในโฟลเดอร์นี้
 
 ## File Map
 

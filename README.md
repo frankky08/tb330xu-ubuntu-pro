@@ -19,7 +19,7 @@ Single-OS Ubuntu 24.04 ARM64 สำหรับ `TB330XU` (MediaTek Helio G88 MT
 - **Display & Login:** 90 Hz scale 1.5, GDM3 Wayland (`Wants=tb330fu-gpu.service` fallback ปลอดภัย ไม่บล็อกหน้า Login), On-Screen Keyboard เปิดตั้งแต่วินาทีแรกที่หน้า GDM พร้อมปิด auto-suspend / screen-blank lock
 - **คีย์บอร์ดบนจอ:** GJS OSK (pin + checksum + patch ใน `vendor/gjs-osk/`) เต็มความกว้าง สูง 30% ของจอ มี `Esc`, แถวตัวเลข, `Ctrl`, `Alt`, ลูกศร หน้า login และหน้าจอล็อกใช้คีย์บอร์ดเดิมของ GNOME ซึ่งกลับมาบนเดสก์ท็อปเองเมื่อปิด extension
 - **Power & Lid:** `tb330xu-powersave` (แยก `backlight unknown` ออกจาก `screen off` และไม่จำเพดานความถี่ภายนอกค้าง) + `logind` lid switch ตั้งเป็น `lock` แทน `suspend` ที่ยังไม่รับรอง
-- **MicroSD:** `tb330xu-sd-ssd` เฉพาะ controller `mmc@11240000` (`ext4`, `exfat`, และ `vfat` พร้อม `utf8` สำหรับชื่อไฟล์ภาษาไทย)
+- **MicroSD (offload ยังไม่ผ่านการทดสอบฮาร์ดแวร์):** `tb330xu-sd-ssd` เฉพาะ controller `mmc@11240000` (`ext4`, `exfat`, และ `vfat` พร้อม `utf8` สำหรับชื่อไฟล์ภาษาไทย)
 
 ## Build ผ่าน GitHub Actions (ทำจากมือถือได้)
 
@@ -142,6 +142,8 @@ sudo python3 mtk.py reset
 
 ## MicroSD: `tb330xu-sd-ssd`
 
+> **SD offload ยังไม่ผ่านการทดสอบบนฮาร์ดแวร์จริง** ช่อง MicroSD (`11240000.mmc`) ยังติด `block_bad_card = 1` อย่าย้ายข้อมูลที่มีชุดเดียวลงการ์ด จนกว่าจะทดสอบ mount, `offload` และ `restore` บนแท็บเล็ตผ่าน
+
 การ์ด `ext4` / `exfat` / `vfat` (FAT32 mount พร้อม `utf8` รองรับชื่อไฟล์ภาษาไทยครบถ้วน) จะถูก mount อัตโนมัติที่ `/mnt/sdcard` (ลิงก์ `~/SSD`)
 - *หมายเหตุระบบไฟล์:* GKI kernel ของแท็บเล็ตไม่รองรับ `NTFS` โดยตรง หากนำการ์ดจาก Windows/มือถือมาเสียบ แนะนำให้ใช้ `exFAT` หรือ `FAT32` (หรือฟอร์แมตเป็น `ext4` เมื่อต้องการใช้ฟีเจอร์ Offload)
 
@@ -161,6 +163,8 @@ sudo tb330xu-sd-ssd format-ext4 --yes-destroy-data
 
 บนการ์ด `ext4` ให้เก็บไฟล์ส่วนตัวใน `/mnt/sdcard/data`
 
+การ์ดทุกชนิด mount แบบ `nosuid,nodev,noexec` จึงรันโปรแกรมหรือสคริปต์จากการ์ดโดยตรงไม่ได้ ยกเว้นโฟลเดอร์ `steam` กับ `fex` ที่ offload ไว้ ซึ่งยังเป็น `nosuid,nodev` (`projects` รันไม่ได้ ให้ `restore` กลับมาก่อน)
+
 ### Offload / Restore (เฉพาะ `ext4`)
 
 Target: `steam`, `fex`, `projects`
@@ -172,7 +176,7 @@ sudo tb330xu-sd-ssd recover           # ถ้าถูกขัดจังห�
 ```
 
 - ปิดโปรแกรมที่ใช้โฟลเดอร์นั้นก่อนย้าย และสั่ง `restore` ก่อนฟอร์แมตการ์ดที่มีข้อมูล offload
-- `flatpak` ย้ายลงการ์ดไม่ได้แล้ว เพราะ `/var/lib/flatpak` เก็บโปรแกรมของทุกบัญชี และการ์ดถอดไปแก้ที่เครื่องอื่นได้ ถ้าเคยย้ายไว้ยังใช้ `restore flatpak` และ `recover` ได้
+- `flatpak` ย้ายลงการ์ดไม่ได้แล้ว เพราะ `/var/lib/flatpak` เก็บโปรแกรมของทุกบัญชี และการ์ดถอดไปแก้ที่เครื่องอื่นได้ ถ้าเคยย้ายไว้ โปรแกรมจะรันจากการ์ดไม่ได้ ให้สั่ง `restore flatpak`
 - `waydroid` ถูกถอดออกจากเป้าหมาย offload เพื่อความปลอดภัย (root รันไฟล์อิมเมจของมัน) และการ์ดที่มี record เก่าของ `waydroid` จะถูกป้องกันไม่ให้ `format-ext4` ลบทับโดยไม่ตั้งใจ
 
 ## สถานะการยืนยัน & ความเสี่ยงคงเหลือ

@@ -7,6 +7,7 @@
 # Not covered: somebody editing the card in another computer. Offloaded programs are not authenticated, so only
 # programs that belong to the user may live there. Waydroid may not: root runs its images and LXC hooks. Flatpak may not:
 # /var/lib/flatpak holds the programs of every account.
+# Nothing on the card can be run, except below the folders of EXEC_TARGETS. nosuid and nodev hold everywhere.
 set -euo pipefail
 
 MNT=/mnt/sdcard
@@ -24,6 +25,7 @@ SYSDEV=/sys/dev/block
 DEVDIR=/dev
 PROC=/proc
 TARGETS=(steam fex projects)            # what offload accepts
+EXEC_TARGETS=(steam fex)                # their folders hold programs
 OLD_TARGETS=(flatpak)                   # offloaded by an earlier version: may still be attached, restored and recovered
 
 DUSER="" DUID="" DGID="" DHOME=""                             # set by resolve_user
@@ -170,6 +172,19 @@ mount_at() { # path -> its line(s), empty when nothing is mounted there; fails w
     local all
     all=$(mounts) || return 1
     awk -v p="$1" '$4 == p' <<< "$all"
+}
+
+# Does this mount really have these options? "exec" means that noexec is missing.
+has_flags() { # mount id, options separated by commas
+    local all flag
+    local -a want
+    all=$(findmnt -rn -o ID,VFS-OPTIONS) || return 1
+    all=,$(awk -v id="$1" '$1 == id {print $2}' <<< "$all"),
+    [[ $all == ,rw,* || $all == ,ro,* ]] || return 1
+    IFS=, read -r -a want <<< "$2"
+    for flag in "${want[@]}"; do
+        if [[ $flag == exec ]]; then [[ $all != *,noexec,* ]] || return 1; else [[ $all == *",$flag,"* ]] || return 1; fi
+    done
 }
 
 one_line() { [[ -n $1 && $1 != *$'\n'* ]]; }
@@ -430,19 +445,21 @@ drop_stub() {
 }
 
 attach() { # source rel inode: bind the card folder over the stub
-    local src=$1 rel=$2 ino=$3 name=${1##*/} line id mm root rest
+    local src=$1 rel=$2 ino=$3 name=${1##*/} flags=nosuid,nodev,noexec line id mm root rest target
+    target=${rel#"$OFFDIR/"}
+    if [[ " ${EXEC_TARGETS[*]} " == *" ${target%%/*} "* ]]; then flags=nosuid,nodev,exec; fi
     [[ $(kind_of "$src") != privileged ]] || { warn "$src is run by root and cannot be trusted from a card"; return 1; }
     card_dir "$rel" || { warn "$MNT/$rel is missing or not protected by root"; return 1; }
     [[ $(stat -c %i -- "$MNT/$rel") == "$ino" ]] || { warn "$MNT/$rel is not the folder that was offloaded"; return 1; }
     anchor "$src" || return 1
     is_stub "$name" || { warn "$src is not the empty stub left by offload"; return 1; }
     same_card || { warn "the card changed"; return 1; }
-    mount -c --bind -- "$MNT/$rel" "/proc/self/cwd/$name" || return 1
+    mount -c --bind -o "$flags" -- "$MNT/$rel" "/proc/self/cwd/$name" || return 1
     if line=$(mount_at "$src") && one_line "$line"; then
         read -r id mm root rest <<< "$line"
-        [[ $mm != "$CARD_MM" || $root != "/$rel" ]] || return 0
+        if [[ $mm == "$CARD_MM" && $root == "/$rel" ]] && has_flags "$id" "$flags"; then return 0; fi
     fi
-    warn "$src did not end up on the card"
+    warn "$src did not end up on the card, or without the flags $flags"
     umount -- "/proc/self/cwd/$name" || true
     return 1
 }
@@ -495,9 +512,9 @@ cmd_mount() {
     type=$(probe TYPE "$dev") || die "cannot read $dev"
     uuid=$(probe UUID "$dev") || die "cannot read $dev"
     case $type in
-        ext4) opts=rw,noatime,nodiratime,exec,nosuid,nodev ;;
-        exfat) opts=rw,noatime,nodiratime,exec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022 ;;
-        vfat) opts=rw,noatime,nodiratime,exec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022,utf8 ;;
+        ext4) opts=rw,noatime,nodiratime,noexec,nosuid,nodev ;;
+        exfat) opts=rw,noatime,nodiratime,noexec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022 ;;
+        vfat) opts=rw,noatime,nodiratime,noexec,nosuid,nodev,uid=$DUID,gid=$DGID,umask=0022,utf8 ;;
         *) die "$dev: unsupported or missing filesystem '${type:-none}' (ext4, exfat, vfat)" ;;
     esac
     line=$(mount_at "$MNT") || die "cannot read the mount table"
@@ -515,6 +532,7 @@ cmd_mount() {
         line=$(mount_at "$MNT") || undo_mount "cannot read the mount table"
         read -r id cur root rest <<< "$line"
         one_line "$line" && [[ $cur == "$mm" && $root == / ]] || undo_mount "$MNT does not show $dev after mounting"
+        has_flags "$id" nosuid,nodev,noexec || undo_mount "$MNT lacks nosuid,nodev,noexec"
         write_runstate "$id" "$mm" "${uuid:--}" "$cid" "$(service_id)" || undo_mount "cannot write $RUNSTATE"
         note "mounted $dev ($type) on $MNT"
     else

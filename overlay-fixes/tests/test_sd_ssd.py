@@ -117,6 +117,67 @@ mount() { touch "$R/mounted"; command mount -t tmpfs card "$MNT"; }
 cmd_mount /dev/card""", expected=1)
         self.assertIn("MOUNTED=0", out)
 
+    # A second tmpfs plays the block device, so that its number is known before it is mounted.
+    MOUNTABLE = """
+mkdir "$R/fs"; command mount -t tmpfs fs "$R/fs"; TYPE=ext4
+probe() { [[ $1 == TYPE ]] && echo "$TYPE" || echo ABCD-1234; }
+on_card_controller() { :; }
+dev_mm() { mount_at "$R/fs" | cut -d' ' -f2; }
+card_cid() { printf '%032d\\n' 0; }
+card_state() { if dev_gone "$1"; then echo gone; else echo same; fi; }
+dev_gone() { [[ -e $R/pulled ]]; }
+dev_name() { echo card; }
+mount() {
+    if [[ $1 != -t ]]; then command mount "$@"; return; fi
+    echo "$4" >> "$R/options"; command mount --bind -o "${DROP_FLAGS:-${4%%,uid=*}}" "$R/fs" "$MNT"
+}
+flags() { findmnt -rno VFS-OPTIONS "$1"; }
+"""
+
+    def test_nothing_runs_from_the_card_itself(self):
+        out = self.bash(self.MOUNTABLE + """
+for TYPE in ext4 exfat vfat; do cmd_mount /dev/card; flags "$MNT"; umount "$MNT"; done
+cat "$R/options" """)
+        for line in [line for line in out.splitlines() if line.startswith("rw,")]:
+            self.assertLessEqual({"nosuid", "nodev", "noexec"}, set(line.split(",")), line)
+        self.assertEqual(len([line for line in out.splitlines() if line.startswith("rw,")]), 6, out)
+
+    def test_mount_without_the_flags_is_undone(self):
+        out = self.bash(self.MOUNTABLE + "DROP_FLAGS=nosuid,nodev; cmd_mount /dev/card", expected=1)
+        self.assertIn("MOUNTED=0", out)
+        self.assertIn("nosuid,nodev,noexec", out)
+
+    ATTACH = """
+insert_card
+command mount -o remount,bind,noexec "$MNT"
+mkdir -p "$DHOME/.local/share/Steam" "$DHOME/.fex-emu"
+for d in "$DHOME/.local/share/Steam" "$DHOME/.fex-emu" "$SRC"; do printf '#!/bin/sh\\necho ran\\n' > "$d/run"; chmod 755 "$d/run"; done
+flags() { findmnt -rno VFS-OPTIONS "$1"; }
+"""
+
+    def test_programs_run_only_from_steam_and_fex(self):
+        out = self.bash(self.ATTACH + """
+for t in steam fex projects; do offload_dir $t "$(target_dirs $t)"; done
+for t in steam fex projects; do d=$(target_dirs $t); echo "$t=$(flags "$d") $("$d/run" 2>/dev/null || echo refused)"; done""")
+        found = dict(line.split("=", 1) for line in out.splitlines() if line.split("=")[0] in ("steam", "fex", "projects"))
+        for target, result in (("steam", "ran"), ("fex", "ran"), ("projects", "refused")):
+            flags, ran = found[target].split()
+            self.assertEqual(ran, result, target)
+            self.assertLessEqual({"nosuid", "nodev"}, set(flags.split(",")), target)
+            self.assertEqual("noexec" in flags.split(","), result == "refused", target)
+
+    def test_folder_with_wrong_flags_is_detached(self):
+        # steam comes first and gets too little, projects gets too much
+        for target, given in (("steam", "nodev,exec"), ("steam", "nosuid,exec"), ("projects", "nosuid,nodev,exec")):
+            with self.subTest(target=target, given=given):
+                self.setUp()
+                out = self.bash(self.ATTACH + f"""
+wrap attach
+attach() {{ mount() {{ command mount -c --bind -o "{given}" -- "${{@: -2:1}}" "${{@: -1}}"; }}; real_attach "$@"; }}
+offload_dir {target} "$(target_dirs {target})" """, expected=1)
+                self.assertIn("no data was lost", out)
+                self.assertIn("without the flags", out)
+
     def test_programs_of_flatpak_stay_on_internal_storage(self):
         out = self.bash("""
 load_card() { die "asked for the card"; }

@@ -62,6 +62,8 @@
 - **SSH เฉพาะสาย USB:** `tb330xu-ssh-firewall.service` ปิดพอร์ต 22 ทุก interface ยกเว้น `lo` กับ `usb0` ทั้ง IPv4/IPv6 ก่อน network ขึ้น เปิดเองด้วย `sudo tb330xu-ssh-wifi on` kernel นี้ไม่มี nf_tables จึงใช้ `iptables-legacy`/`ip6tables-legacy` กฎอ้างชื่อ interface เท่านั้น จึงใส่ได้ก่อน `usb0` เกิด ถ้าใส่กฎไม่ได้ unit จะขึ้น failed แต่ sshd ยังเปิดแบบ key-only
 - **ลองกับ kernel ที่แฟลชไว้ใน QEMU แล้ว:** `usb0` ต่อได้ทั้งก่อนและหลังลบแล้วสร้างใหม่ Wi-Fi ถูกปฏิเสธทั้ง IPv4, IPv6 และ link-local และพอร์ตอื่นไม่ถูกกระทบ
 - **Bluetooth ไม่เปิดให้จับคู่ตลอดเวลา:** เอา `bluetoothctl pairable on` หลังบูตออก BlueZ 5.72 เปิด `Pairable` เองเมื่อมี agent ลงทะเบียน (หน้า Bluetooth ใน Settings ทำข้อนี้) และปิดเมื่อ agent ตัวสุดท้ายออก (`adapter_set_io_capability()` ใน `src/adapter.c`) ตรวจจากซอร์สเท่านั้น **ต้องลองจับคู่จริงบนแท็บเล็ต**
+- **SD offload ยังไม่ผ่านการทดสอบฮาร์ดแวร์:** ช่อง MicroSD `11240000.mmc` ยังติด `block_bad_card = 1` ผลทดสอบทั้งหมดของ `tb330xu-sd-ssd` มาจากเทสต์ใน namespace และ QEMU เท่านั้น ต้องทดสอบ mount, `offload`, `restore` และดึงการ์ดบนแท็บเล็ตก่อนใช้กับข้อมูลจริง
+- **รันโปรแกรมจากการ์ดได้เฉพาะ `steam` กับ `fex`:** การ์ดทุกชนิด mount แบบ `nosuid,nodev,noexec` bind mount ของ `steam`/`fex` เป็น `nosuid,nodev` และเปิด `exec` ส่วน `projects` เป็น `noexec` เครื่องมืออ่าน flag จริงหลัง mount ทุกครั้ง ถ้าไม่ครบจะถอดออก
 
 ## File Map
 

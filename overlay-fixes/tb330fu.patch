@@ -196,6 +196,18 @@ index e16a8cb..81aa400 100644
  
  [Service]
  Type=oneshot
+diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-otg.service b/rootfs/overlay/etc/systemd/system/tb330fu-otg.service
+index 87da80d..e746f5e 100644
+--- a/rootfs/overlay/etc/systemd/system/tb330fu-otg.service
++++ b/rootfs/overlay/etc/systemd/system/tb330fu-otg.service
+@@ -5,6 +5,7 @@ After=tb330fu-devd.service tb330fu-usb-gadget.service
+ [Service]
+ Type=simple
+ ExecStart=/bin/sh /usr/libexec/tb330fu-otg.sh
++ExecStop=/bin/sh /usr/libexec/tb330fu-otg.sh stop
+ Nice=5
+ 
+ [Install]
 diff --git a/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service b/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
 index ae7099c..85be924 100644
 --- a/rootfs/overlay/etc/systemd/system/tb330fu-touchd.service
@@ -327,6 +339,111 @@ index 68acc9c..2ef23bb 100755
 +fi
  ( sleep 120; rm -f "$D/gpu-started"; sync; K "GPU bring-up marker removed after 2 minutes" ) &
  exit 0
+diff --git a/rootfs/overlay/usr/libexec/tb330fu-otg.sh b/rootfs/overlay/usr/libexec/tb330fu-otg.sh
+index 32a056a..855c36f 100755
+--- a/rootfs/overlay/usr/libexec/tb330fu-otg.sh
++++ b/rootfs/overlay/usr/libexec/tb330fu-otg.sh
+@@ -10,41 +10,65 @@
+ #
+ # Crash-loop guard (a panic here must not cut the only remote channel for ever):
+ #   /var/lib/tb330fu/no-otg        exists -> do nothing
+-#   /var/lib/tb330fu/otg-started   exists -> the previous boot died before the chain had been alive for 2 minutes: skip the chain this time
++#   /var/lib/tb330fu/otg-started   how many boots in a row died with the chain less than 2 minutes old.  2 -> skip the chain once.  A single one is
++#                                  mostly a forced power-off, and a boot without the chain has no charging, no fuel gauge and no OTG.
++#                                  "tb330fu-otg.sh stop" (ExecStop) removes it: whoever can stop the unit has not crashed.
++# /run/tb330fu-otg.state           loading | loaded | failed <modules> | skipped <reason>; tb330xu-charger waits for it
+ M=/dev/.tb330fu/mods
+ LIST=/dev/.tb330fu/otg.list
+ D=/var/lib/tb330fu
+-K() { echo "TB330FU OTG: $*" > /dev/kmsg; }
++MARK=$D/otg-started
++STATE=/run/tb330fu-otg.state
++failed=
++K() { echo "TB330FU OTG: $*" > /dev/kmsg; echo "$*"; }
++state() { echo "$*" > "$STATE.new" && mv -f "$STATE.new" "$STATE"; }
++clear_mark() { rm -f "$MARK"; sync; }
+ INSMOD="$(command -v insmod || echo /usr/sbin/insmod)"
+ snap() {
+     K "---- $1"
+-    K "tcpc class: $(ls /sys/class/tcpc 2>/dev/null | tr '\n' ' ')"
+     for r in /sys/class/usb_role/*; do [ -e "$r" ] && K "usb_role $(basename "$r") role=$(cat "$r/role" 2>/dev/null)"; done
+     for u in /sys/class/udc/*; do [ -e "$u" ] && K "udc $(basename "$u") state=$(cat "$u/state" 2>/dev/null)"; done
+     K "power supplies: $(for p in /sys/class/power_supply/*; do [ -e "$p" ] && printf '%s(online=%s) ' "$(basename "$p")" "$(cat "$p/online" 2>/dev/null)"; done)"
+     K "usb devices: $(ls /sys/bus/usb/devices 2>/dev/null | tr '\n' ' ')"
+ }
++if [ "${1:-}" = stop ]; then
++    clear_mark
++    exit 0
++fi
+ mkdir -p "$D" 2>/dev/null
+ if [ -e "$D/no-otg" ]; then
+     K "skipped: $D/no-otg exists"
++    state "skipped $D/no-otg exists"
+     exit 0
+ fi
+-if [ -e "$D/otg-started" ]; then
+-    K "the previous boot did not stay up for 2 minutes after loading the OTG chain (marker $D/otg-started): skipping the chain this time, the next boot tries again"
+-    rm -f "$D/otg-started"
+-    sync
++died=0
++if [ -e "$MARK" ]; then
++    died="$(cat "$MARK")"
++    case "$died" in ''|*[!0-9]*) died=1 ;; esac
++fi
++if [ "$died" -ge 2 ]; then
++    K "$died boots in a row did not stay up for 2 minutes after loading the OTG chain: skipping it this time (no charging), the next boot tries again"
++    clear_mark
++    state "skipped after $died unclean boots in a row"
+     exit 0
+ fi
+-[ -s "$LIST" ] || { K "no module list $LIST (stage1 did not stage the OTG modules)"; exit 0; }
++[ -s "$LIST" ] || { K "no module list $LIST (stage1 did not stage the OTG modules)"; state "failed no module list"; exit 1; }
++state loading
+ sleep "${OTG_DELAY:-12}"
+ snap "before loading"
+-: > "$D/otg-started"
++echo $((died + 1)) > "$MARK"
+ sync
+ load() {
+-    [ -f "$M/$1.ko" ] || { K "module $1.ko is not staged"; return 1; }
+-    out="$(timeout 60 "$INSMOD" "$M/$1.ko" 2>&1)"
+-    rc=$?
++    [ ! -d "/sys/module/$(echo "$1" | tr - _)" ] || { K "$1 is already loaded"; return 0; }
++    if [ -f "$M/$1.ko" ]; then
++        out="$(timeout 60 "$INSMOD" "$M/$1.ko" 2>&1)"
++        rc=$?
++    else
++        out="not staged"
++        rc=1
++    fi
+     K "insmod $1.ko rc=$rc${out:+ ($out)}"
++    [ "$rc" -eq 0 ] || failed="$failed $1"
+     return $rc
+ }
+ # 1. everything up to rt_pd_manager in the staged order (pauses only here: these modules probe I2C devices)
+@@ -61,6 +85,7 @@ done < "$LIST"
+ # 2. the role switch first, then the late sync that releases the TCPC state machine: back to back
+ load extcon-mtk-usb
+ load tcpci_late_sync
++if [ -n "$failed" ]; then K "not loaded:$failed"; state "failed$failed"; else state loaded; fi
+ sleep 6
+ snap "after loading"
+ # 3. watch for 10 minutes; kick the role if a host is attached and the gadget never connects
+@@ -70,8 +95,7 @@ while [ "$n" -lt 40 ]; do
+     sleep 15
+     n=$((n + 1))
+     if [ "$n" -eq 8 ]; then
+-        rm -f "$D/otg-started"
+-        sync
++        clear_mark
+         K "the OTG module chain has been alive for 2 minutes, crash marker removed"
+     fi
+     st="$(cat /sys/class/udc/*/state 2>/dev/null | head -1)"
+@@ -89,3 +113,4 @@ while [ "$n" -lt 40 ]; do
+     fi
+ done
+ snap "after 10 minutes"
++[ -z "$failed" ]
 diff --git a/rootfs/overlay/usr/local/sbin/tb330fu-keysd b/rootfs/overlay/usr/local/sbin/tb330fu-keysd
 index f5222fe..f427768 100755
 --- a/rootfs/overlay/usr/local/sbin/tb330fu-keysd

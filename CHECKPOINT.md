@@ -41,6 +41,8 @@
 
 - **GDM ค้างหลังใส่รหัส:** kernel ไม่มี VT ทำให้ logind สลับ session ก่อน greeter fade จบ จึงปิด animation เฉพาะ greeter (`enable-animations=false`) เดสก์ท็อปยังมี animation ตามเดิม
 - **เขตเวลา:** ค่าเริ่มต้น `TB_TZ=Asia/Bangkok` และเขียน `/etc/localtime` กับ `/etc/timezone` ให้ตรงกัน
+- **ชาร์จหายหลังบูตสั้น (H1):** `tb330fu-otg.sh` นับจำนวนบูตที่ตายติดกันใน `/var/lib/tb330fu/otg-started` และข้ามโมดูลเมื่อครบ 2 ครั้ง ไม่ใช่ครั้งแรก ปิดเครื่องปกติ (`ExecStop`) หรืออยู่ครบ 2 นาทีจะล้างค่า
+- **OTG กับ charger แย่งจังหวะ:** OTG เขียนผลลง `/run/tb330fu-otg.state` (`loading`, `loaded`, `failed …`, `skipped …`) และจบด้วย error ถ้ามีโมดูลโหลดไม่ผ่าน `tb330xu-charger` รอผลนี้ได้ถึง 180 วินาที และล้มทันทีพร้อมเหตุผลเมื่อ chain ถูกข้าม สคริปต์ไม่แตะ `/sys/class/tcpc` แล้ว
 
 ## File Map
 

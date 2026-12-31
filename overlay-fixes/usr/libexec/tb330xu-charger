@@ -1,9 +1,18 @@
 #!/bin/sh
 set -eu
 fail() { echo "TB330XU charger: $*" >&2; exit 1; }
+ready() { [ -d /sys/module/sc8989x_charger ] && [ -d /sys/module/tcpci_late_sync ]; }
+# tb330fu-otg.service counts as started before it loads anything. It begins after 12 s and gives each module up to 60 s,
+# so wait for the result it writes. Without that file (older OTG script) only the time limit applies.
 i=0
-until [ -d /sys/module/sc8989x_charger ] && [ -d /sys/module/tcpci_late_sync ]; do
-    [ "$i" -lt 60 ] || fail "timed out waiting for charger and TCPCI"
+until ready; do
+    otg=$(cat /run/tb330fu-otg.state 2>/dev/null || true)
+    case $otg in
+        loaded|failed*|skipped*)
+            ready || fail "no charging in this boot, OTG chain: $otg"
+            break ;;
+    esac
+    [ "$i" -lt 180 ] || fail "timed out waiting for charger and TCPCI (OTG chain: ${otg:-no state})"
     sleep 1
     i=$((i+1))
 done

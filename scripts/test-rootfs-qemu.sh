@@ -619,6 +619,10 @@ if [[ -n "$failed" ]]; then
     exit 1
 fi
 echo 'systemctl --failed: 0 failed units'
+# Booted with systemd.log_target=kmsg like the tablet. systemd must still reach the persistent journal.
+[[ "$(systemctl show -p LogTarget --value)" == journal-or-kmsg ]] || { echo 'systemd does not log to the journal'; exit 1; }
+[[ -n "$(journalctl -b -q -n 1 -o cat _PID=1 _TRANSPORT=journal)" ]] || { echo 'No systemd messages in the journal'; exit 1; }
+[[ -d "/var/log/journal/$(cat /etc/machine-id)" ]] || { echo 'The journal is not persistent'; exit 1; }
 free -m
 df -h /
 systemctl is-enabled display-manager.service
@@ -643,7 +647,7 @@ failed=$(systemctl --failed --plain --no-legend)
 [[ -z "$failed" ]] || { echo "$failed"; exit 1; }
 GUEST
 
-args='root=/dev/vda rootfstype=ext4 rw rootwait console=ttyAMA0 systemd.unit=tb330-qemu.target systemd.show_status=1 systemd.log_color=0'
+args='root=/dev/vda rootfstype=ext4 rw rootwait console=ttyAMA0 systemd.unit=tb330-qemu.target systemd.show_status=1 systemd.log_color=0 systemd.log_target=kmsg'
 # Discover vendor units and enabled symlinks, but never blanket-mask generic services.
 find "$root/etc/systemd/system" "$root/usr/lib/systemd/system" \
     \( -type f -o -type l \) -name 'tb330*.service' -printf '%f\n' | sort -u > "$scratch/units"

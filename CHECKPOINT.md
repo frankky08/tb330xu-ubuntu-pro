@@ -44,6 +44,7 @@
 - **ชาร์จหายหลังบูตสั้น (H1):** `tb330fu-otg.sh` นับจำนวนบูตที่ตายติดกันใน `/var/lib/tb330fu/otg-started` และข้ามโมดูลเมื่อครบ 2 ครั้ง ไม่ใช่ครั้งแรก ปิดเครื่องปกติ (`ExecStop`) หรืออยู่ครบ 2 นาทีจะล้างค่า
 - **OTG กับ charger แย่งจังหวะ:** OTG เขียนผลลง `/run/tb330fu-otg.state` (`loading`, `loaded`, `failed …`, `skipped …`) และจบด้วย error ถ้ามีโมดูลโหลดไม่ผ่าน `tb330xu-charger` รอผลนี้ได้ถึง 180 วินาที และล้มทันทีพร้อมเหตุผลเมื่อ chain ถูกข้าม สคริปต์ไม่แตะ `/sys/class/tcpc` แล้ว
 - **เซนเซอร์และกล้องไม่ขึ้น (H4):** `tb330xu-hw-extras.sh` ไม่โหลด `tb330xu_backlight.ko` แล้ว เพราะ simpledrm ไม่มี `soc:mtk_leds` (แสงหน้าจอใช้ `tb330fu_bl`) ขั้นตอนที่เหลือจึงรันต่อได้ โมดูลชุดนี้ยังไม่เคยโหลดบนเครื่องจริง จึงเพิ่ม crash guard: `/var/lib/tb330fu/hw-extras-started` ข้ามหนึ่งบูตหลังเครื่องตาย และ `/var/lib/tb330fu/no-hw-extras` สำหรับปิดถาวร
+- **หาสาเหตุปิดเครื่องช้า (H2, H3, M8):** cmdline สั่ง log ไป kmsg แล้ว journald ทิ้งข้อความของ systemd จึงตั้ง `ManagerEnvironment=SYSTEMD_LOG_TARGET=journal-or-kmsg` และเก็บ journal ถาวรไม่เกิน 1G เขียนลงดิสก์ทุก 30 วินาที **ยังไม่ลด `TimeoutStopSec`** จนกว่า journal จะระบุชื่อ unit ที่ค้าง
 
 ## File Map
 

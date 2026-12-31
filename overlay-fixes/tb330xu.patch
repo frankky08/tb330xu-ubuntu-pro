@@ -486,7 +486,7 @@ index d7e01a6..61af891 100755
 +done
  echo "TB330XU_ANDROID_HAL_STARTED"
 diff --git a/overlay/usr/libexec/tb330xu-hw-extras.sh b/overlay/usr/libexec/tb330xu-hw-extras.sh
-index 69f5740..68b80d4 100755
+index 69f5740..f2a5043 100755
 --- a/overlay/usr/libexec/tb330xu-hw-extras.sh
 +++ b/overlay/usr/libexec/tb330xu-hw-extras.sh
 @@ -1,49 +1,46 @@
@@ -573,18 +573,28 @@ index 69f5740..68b80d4 100755
  
  # 2. Camera ISP + MDP + GenieZone (mdp_drv_mt6768 MUST load before camera_isp_4_t!)
  for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap cmdq-sec-drv mdp_drv_mt6768 \
-@@ -53,9 +50,7 @@ for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap
+@@ -53,11 +50,15 @@ for m in gz_trusty_mod gz_ipc_mod gz_tz_system iommu_gz trusted_mem mtk_sec_heap
  done
  
  # 3. V4L2 loopback devices
 -if ! grep -q "^v4l2loopback " /proc/modules; then
 -    insmod /usr/lib/tb330fu/modules/v4l2loopback-tb330fu.ko devices=2 video_nr=10,11 max_buffers=4 max_openers=3 || true
 -fi
+-[ -e /dev/video10 ] && ln -sf /dev/video10 /dev/video-rear
+-[ -e /dev/video11 ] && ln -sf /dev/video11 /dev/video-front
 +load_module v4l2loopback "$M/v4l2loopback-tb330fu.ko" devices=2 video_nr=10,11 max_buffers=4 max_openers=3
- [ -e /dev/video10 ] && ln -sf /dev/video10 /dev/video-rear
- [ -e /dev/video11 ] && ln -sf /dev/video11 /dev/video-front
++# tb330fu-devd makes the nodes a moment after the module is loaded
++for ((i = 0; i < 50; i++)); do
++    [[ ! -e /dev/video10 || ! -e /dev/video11 ]] || break
++    sleep 0.1
++done
++for link in video10:video-rear video11:video-front; do
++    if [[ -e /dev/${link%:*} ]]; then ln -sf "/dev/${link%:*}" "/dev/${link#*:}"; else K "no /dev/${link%:*} after 5 s"; fi
++done
  if [ -x /usr/bin/v4l2-ctl ]; then
-@@ -65,13 +60,3 @@ if [ -x /usr/bin/v4l2-ctl ]; then
+     for d in /dev/video10 /dev/video11; do
+         v4l2-ctl -d "$d" --set-ctrl=keep_format=0 >/dev/null 2>&1 || true
+@@ -65,13 +66,3 @@ if [ -x /usr/bin/v4l2-ctl ]; then
          v4l2-ctl -d "$d" --set-ctrl=keep_format=1 >/dev/null 2>&1 || true
      done
  fi
@@ -983,10 +993,10 @@ index 8d91d95..2af3b9c 100755
 +if __name__ == "__main__":
 +    main()
 diff --git a/overlay/usr/libexec/tb330xu-modem.sh b/overlay/usr/libexec/tb330xu-modem.sh
-index e7346fa..bfa3771 100644
+index e7346fa..a18b96b 100644
 --- a/overlay/usr/libexec/tb330xu-modem.sh
 +++ b/overlay/usr/libexec/tb330xu-modem.sh
-@@ -1,61 +1,69 @@
+@@ -1,61 +1,71 @@
  #!/bin/bash
  set -euo pipefail
  
@@ -1091,6 +1101,8 @@ index e7346fa..bfa3771 100644
  
  for _ in $(seq 1 30); do
      if [ "$(cat /sys/kernel/ccci/boot 2>/dev/null || true)" = "md1:4" ]; then
++        # tb330fu-devd makes the node a moment after the modem reports that it is ready
++        for _ in $(seq 1 50); do [[ ! -c /dev/ttyC0 ]] || break; sleep 0.1; done
 +        [[ -c /dev/ttyC0 ]] || fail "md1:4 without /dev/ttyC0"
          echo "TB330XU modem: READY (md1:4)"
 -        python3 - <<'PY' || true
@@ -1098,7 +1110,7 @@ index e7346fa..bfa3771 100644
  import os, time
  fd = os.open("/dev/ttyC0", os.O_RDWR | os.O_NONBLOCK)
  for c in (b"ATE0\r\n", b"AT+CFUN=1\r\n"):
-@@ -68,5 +76,4 @@ PY
+@@ -68,5 +78,4 @@ PY
      sleep 0.5
  done
  

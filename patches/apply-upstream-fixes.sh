@@ -73,7 +73,9 @@ fu_patch=$(patch_needed "$fu" "$fixes/tb330fu.patch")
 
 # Validate every overlay path before applying either source patch.
 files=()
-while IFS= read -r -d '' path; do
+mapfile -d '' -t paths < <(find "$fixes/etc" "$fixes/usr" -type f -print0)
+wait "$!" || die "Cannot list $fixes"
+for path in "${paths[@]}"; do
     relative=${path#"$fixes/"}
     destination="$xu/overlay/$relative"
     [[ "$(realpath -m -- "$destination")" == "$destination" && ! -L "$destination" ]] ||
@@ -86,7 +88,7 @@ while IFS= read -r -d '' path; do
     mkdir -p -- "$(dirname -- "$temporary/$relative")"
     cp --no-preserve=ownership -- "$path" "$temporary/$relative"
     chmod "$mode" "$temporary/$relative"
-done < <(find "$fixes/etc" "$fixes/usr" -type f -print0)
+done
 (( ${#files[@]} )) || die "No overlay files found"
 
 [[ "$xu_patch" == no ]] || apply "$xu" "$fixes/tb330xu.patch"

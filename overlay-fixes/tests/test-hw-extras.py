@@ -30,6 +30,10 @@ n=$(basename "$1" .ko)
 echo "$n $m" >> {self.root}/loads
 case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such device" >&2; exit 1 ;; esac""")
         self.tool("python3", 'case "$2" in --slot) echo _a ;; esac')
+        # devd makes the camera nodes some time after the module is loaded.
+        self.tool("sleep", f'''
+echo x >> {self.root}/slept
+[ "$(wc -l < {self.root}/slept)" -ne "${{NODE_AT:-0}}" ] || ln -sf /dev/null "$NODE"''')
         self.tool("systemd-run", f'echo "$*" >> {self.root}/timer; exit "${{TIMER_RC:-0}}"')
         self.tool("sync", "")
         guard = (FU / "rootfs/overlay/usr/libexec/tb330fu-guard").read_text().replace("/var/lib", f"{self.root}/var/lib")
@@ -96,6 +100,37 @@ case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such dev
     def test_marker_does_not_outlive_a_missing_timer(self):
         self.assertEqual(self.run_script(TIMER_RC="1").returncode, 0)
         self.assertFalse(self.marker.exists())
+
+    def test_camera_nodes_may_come_late(self):
+        (self.root / "dev/video10").touch()
+        self.assertEqual(self.run_script(NODE_AT="20", NODE=f"{self.root}/dev/video11").returncode, 0)
+        for name, node in (("rear", "video10"), ("front", "video11")):
+            self.assertEqual(os.readlink(self.root / f"dev/video-{name}"), f"{self.root}/dev/{node}")
+
+    def test_missing_camera_nodes_are_reported(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("video10", result.stdout)
+        self.assertLessEqual(len((self.root / "slept").read_text().splitlines()), 100)
+
+    def modem(self, **env):
+        text = (XU / "overlay/usr/libexec/tb330xu-modem.sh").read_text()
+        text = 'fail() { echo "$*" >&2; exit 1; }\n' + text[text.index("for _ in $(seq 1 30)"):]
+        (self.root / "sys/kernel/ccci").mkdir(parents=True, exist_ok=True)
+        (self.root / "sys/kernel/ccci/boot").write_text("md1:4\n")
+        text = text.replace("/sys/kernel", f"{self.root}/sys/kernel").replace("/dev/ttyC0", f"{self.root}/dev/ttyC0")
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", text], text=True, capture_output=True, timeout=30,
+                              env={**os.environ, "PATH": f"{self.root}/bin:{os.environ['PATH']}", **env})
+
+    def test_modem_node_may_come_late(self):
+        result = self.modem(NODE_AT="20", NODE=f"{self.root}/dev/ttyC0")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("READY", result.stdout)
+
+    def test_missing_modem_node_is_an_error(self):
+        result = self.modem()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("without", result.stderr)
 
     def test_switch_off(self):
         (self.root / "var/lib/tb330fu/no-hw-extras").touch()

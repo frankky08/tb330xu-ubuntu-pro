@@ -31,6 +31,48 @@ class ProLayerTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result.stderr
 
+    def fake(self, name, body):
+        path = self.root / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+        return {"PATH": f"{path.parent}:{os.environ['PATH']}"}
+
+    def test_cleanup_finishes_and_reports_what_it_could_not_undo(self):
+        for busy, expected in (("", 0), ("/r/dev", 1)):
+            with self.subTest(busy=busy):
+                log = self.root / "umounts"
+                log.unlink(missing_ok=True)
+                self.fake("sleep", "")
+                env = self.fake("umount", f'echo "$*" >> {log}; [[ "${{!#}}" != "{busy}" ]]')
+                (self.root / "usr/sbin").mkdir(exist_ok=True)
+                policy = self.root / "usr/sbin/policy-rc.d"
+                policy.touch()
+                # The saved resolv.conf is gone, so mv fails; everything after it must still happen.
+                out = self.step("trap cleanup EXIT; MOUNTED=(/r/proc /r/dev /r/run) RESOLV_SAVED=1 MADE_POLICY=1", 1, **env)
+                calls = log.read_text().splitlines()
+                self.assertEqual(list(dict.fromkeys(calls)), ["-- /r/run", "-- /r/dev", "-- /r/proc"])
+                self.assertFalse(policy.exists())
+                self.assertIn("resolv.conf", out)
+                self.assertEqual("still mounted: /r/dev" in out, bool(busy), out)
+                (self.root / "etc/resolv.conf.tb330xu-orig").touch()
+                self.step("trap cleanup EXIT; MOUNTED=(/r/proc /r/dev /r/run) RESOLV_SAVED=1", expected, **env)
+        self.step("trap cleanup EXIT; exit 7", 7, **env)
+
+    def test_overlay_that_cannot_be_listed_stops_the_build(self):
+        env = self.fake("find", '/usr/bin/find "$@" | head -z -n 3; exit 1')
+        self.assertIn("cannot list", self.step("install_file() { :; }; write_config() { :; }; install_overlay", 1, **env))
+        self.step("install_file() { :; }; write_config() { :; }; install_overlay")
+
+    def test_no_loop_hides_a_failed_command(self):
+        # The status of <(command) is lost unless the script waits for it.
+        for name in ("scripts/apply-tb330xu-pro-layer.sh", "scripts/test-rootfs-qemu.sh", "patches/apply-upstream-fixes.sh",
+                     "overlay-pro/usr/local/sbin/tb330xu-sd-ssd"):
+            lines = (PROJECT / name).read_text().splitlines()
+            for number, line in enumerate(lines):
+                if "< <(" in line:
+                    self.assertTrue(lines[number + 1].strip().startswith('wait "$!" || die'), f"{name}:{number + 1}")
+
     def greeter(self):
         parser = configparser.ConfigParser(interpolation=None)
         parser.read(self.root / "etc/gdm3/greeter.dconf-defaults")

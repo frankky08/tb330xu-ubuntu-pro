@@ -592,6 +592,7 @@ if [[ -z "$kernel" ]]; then
     chroot "$root" /usr/bin/env DEBIAN_FRONTEND=noninteractive \
         apt-get "${apt_opts[@]}" install -y --no-install-recommends linux-image-virtual initramfs-tools
     mapfile -t kernels < <(find "$root/boot" -maxdepth 1 -type f -name 'vmlinuz-*-generic' | sort -V)
+    wait "$!" || die "cannot list the kernels in $root/boot"
     (( ${#kernels[@]} )) || die "Ubuntu did not install a generic ARM64 kernel"
     version=${kernels[-1]##*/vmlinuz-}
     if [[ -z $(find "$root/lib/modules/$version" "$root/usr/lib/modules/$version" -name 'zram.ko*' -print -quit 2>/dev/null) ]]; then

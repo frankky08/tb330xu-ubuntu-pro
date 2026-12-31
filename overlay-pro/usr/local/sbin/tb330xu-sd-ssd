@@ -654,7 +654,7 @@ cmd_unmount() {
 }
 
 cmd_status() {
-    local dev type uuid line recs t u src rel ino state d b mm rest
+    local dev type uuid line recs t u src rel ino state d b mm rest dirs
     if dev=$(card_fs_dev); then
         type=$(probe TYPE "$dev") || type="unknown (needs sudo)"
         uuid=$(probe UUID "$dev") || uuid="unknown (needs sudo)"
@@ -677,11 +677,12 @@ cmd_status() {
         note "offload $t: $src [$state] (card uuid $u)"
     done <<< "$recs"
     for t in "${TARGETS[@]}" "${OLD_TARGETS[@]}"; do
+        dirs=$(target_dirs "$t")
         while IFS= read -r d; do
             for b in backup staging; do
                 if [[ -e $(work_path "$b" "$d") ]]; then warn "$d: interrupted; run 'sudo tb330xu-sd-ssd recover'"; fi
             done
-        done < <(target_dirs "$t")
+        done <<< "$dirs"
     done
 }
 

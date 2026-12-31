@@ -70,17 +70,28 @@ MADE_POLICY=0
 die() { echo "apply-pro: ERROR: $*" >&2; exit 1; }
 note() { echo "apply-pro: $*"; }
 
+# Every step runs, whatever failed before it. A rootfs that could not be cleaned up must not become an image: a step that
+# fails here turns a successful run into an error.
 cleanup() {
-    local rc=$? i
+    local rc=$? i try problems=()
     trap - EXIT
-    if ((MADE_POLICY)); then rm -f -- "$R/usr/sbin/policy-rc.d"; fi
-    if ((RESOLV_COPIED)); then rm -f -- "$R/etc/resolv.conf"; fi
+    set +e
+    if ((MADE_POLICY)); then rm -f -- "$R/usr/sbin/policy-rc.d" || problems+=("cannot remove policy-rc.d"); fi
+    if ((RESOLV_COPIED)); then rm -f -- "$R/etc/resolv.conf" || problems+=("cannot remove the temporary resolv.conf"); fi
     if ((RESOLV_SAVED)); then
-        mv -- "$R/etc/resolv.conf.tb330xu-orig" "$R/etc/resolv.conf"
+        mv -- "$R/etc/resolv.conf.tb330xu-orig" "$R/etc/resolv.conf" || problems+=("cannot put back resolv.conf")
     fi
     for ((i = ${#MOUNTED[@]} - 1; i >= 0; i--)); do
-        umount -- "${MOUNTED[i]}" || umount -l -- "${MOUNTED[i]}" || echo "apply-pro: WARNING: still mounted: ${MOUNTED[i]}" >&2
+        # Helpers of apt may need a moment to end. No lazy unmount: it hides that something still writes to the tree.
+        for try in 1 2 3 4 5 last; do
+            if umount -- "${MOUNTED[i]}"; then break; fi
+            if [[ $try == last ]]; then problems+=("still mounted: ${MOUNTED[i]}"); else sleep 1; fi
+        done
     done
+    if ((${#problems[@]})); then
+        printf 'apply-pro: ERROR: %s\n' "${problems[@]}" >&2
+        ((rc)) || rc=1
+    fi
     exit "$rc"
 }
 
@@ -171,11 +182,11 @@ EOF
 }
 
 install_overlay() {
-    local f old count=0
-    while IFS= read -r -d '' f; do
-        install_file "${f#"$OVERLAY"/}"
-        count=$((count + 1))
-    done < <(command find "$OVERLAY" -type f -print0)
+    local f old files count
+    mapfile -d '' -t files < <(command find "$OVERLAY" -type f -print0)
+    wait "$!" || die "cannot list $OVERLAY"
+    count=${#files[@]}
+    for f in "${files[@]}"; do install_file "${f#"$OVERLAY"/}"; done
     ((count > 0)) || die "overlay is empty: $OVERLAY"
     write_config
     # From earlier versions: a screen lock after an automatic login is no substitute for a login that asks for a password.
@@ -235,6 +246,7 @@ require_zram() {
     done
     if ((${#dirs[@]})); then
         mapfile -t dirs < <(printf '%s\n' "${dirs[@]}" | sort -u)
+        wait "$!" || die "cannot sort the kernel releases"
     fi
     if [[ -z $rel ]]; then
         if ((${#dirs[@]} == 1)); then

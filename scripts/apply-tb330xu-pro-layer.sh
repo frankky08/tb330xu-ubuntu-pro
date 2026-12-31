@@ -30,6 +30,7 @@ TB_DRM_MODE="${TB_DRM_MODE:-}"
 TB_ZRAM_BUILTIN="${TB_ZRAM_BUILTIN:-0}"
 TB_KEEP_CJK="${TB_KEEP_CJK:-0}"
 SARABUN_URL="https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/sarabun"
+OSK_DIR=usr/share/gnome-shell/extensions/gjsosk@vishram1123.com
 
 PACKAGES=(
     # Thai and fonts
@@ -482,6 +483,30 @@ install_sarabun() {
     note "Sarabun installed (pinned, checksum verified)"
 }
 
+# GJS OSK, the on-screen keyboard of the desktop: a pinned archive from vendor/gjs-osk plus the changes for GNOME 46 and
+# this tablet. Everything it needs at run time is unpacked here, so it writes nothing below the home directory.
+unpack_gjs_osk() {
+    local src=$PORT_DIR/vendor/gjs-osk dir
+    (cd "$src" && sha256sum -c --status SHA256SUMS) || die "GJS OSK checksum mismatch"
+    dir=$(dest_path "$OSK_DIR/metadata.json")
+    dir=${dir%/*}
+    rm -rf -- "$dir"
+    mkdir -p -- "$dir/keycodes"
+    python3 -I -m zipfile -e "$src/gjsosk-bc1bddf.zip" "$dir"
+    patch --batch --silent --no-backup-if-mismatch -d "$dir" -p1 < "$src/tb330xu.patch" || die "the GJS OSK patch does not apply"
+    tar -xJf "$dir/keycodes.tar.xz" -C "$dir/keycodes" --no-same-owner ./us.json ./th.json
+    cp -- "$src/LICENSE" "$dir/LICENSE"
+    chmod -R u=rwX,go=rX -- "$dir"
+    if ((EUID == 0)); then chown -hR root:root -- "$dir"; fi
+    own_root "$OSK_DIR/metadata.json"
+}
+
+install_gjs_osk() {
+    unpack_gjs_osk
+    in_root glib-compile-schemas --strict "/$OSK_DIR/schemas"
+    note "GJS OSK installed (pinned, checksum verified)"
+}
+
 # Works for units that are real files in /etc/systemd/system, which "systemctl mask" refuses.
 mask_unit() {
     local d
@@ -639,7 +664,7 @@ main() {
 
     [[ $EUID -eq 0 ]] || die "full mode needs root (or use --overlay-only)"
     local c
-    for c in chroot mount umount mountpoint systemctl curl sha256sum realpath; do
+    for c in chroot mount umount mountpoint systemctl curl sha256sum realpath python3 patch tar xz; do
         command -v "$c" > /dev/null || die "missing host tool: $c"
     done
     grep -q '^VERSION_CODENAME=noble$' "$R/etc/os-release" 2>/dev/null || die "$R is not an Ubuntu 24.04 (noble) rootfs"
@@ -656,6 +681,7 @@ main() {
     install_bwrap
     install_overlay
     install_sarabun
+    install_gjs_osk
     configure_system
     fix_runner_ownership
     note "done: $R"

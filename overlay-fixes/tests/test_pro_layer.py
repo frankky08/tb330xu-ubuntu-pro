@@ -1,5 +1,6 @@
 """Run single steps of the Pro layer on a disposable tree. No root, chroot or network."""
 import configparser
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -84,6 +85,35 @@ class ProLayerTest(unittest.TestCase):
             (wants / name).symlink_to(f"/usr/lib/systemd/system/{name}")
         self.step("prune_units")
         self.assertEqual([path.name for path in wants.iterdir()], ["NetworkManager-wait-online.service"])
+
+    OSK = "usr/share/gnome-shell/extensions/gjsosk@vishram1123.com"
+
+    def test_osk_is_unpacked_patched_and_readable(self):
+        self.step("umask 077; unpack_gjs_osk; unpack_gjs_osk")
+        osk = self.root / self.OSK
+        self.assertIn("46", json.loads((osk / "metadata.json").read_text())["shell-version"])
+        script = (osk / "extension.js").read_text()
+        # GNOME 46 has no ClutterActor.context: without the patch the keyboard is never built.
+        self.assertNotIn("global.stage.context.get_backend()", script)
+        # A value written here outlives a crash and would take the keyboard away from the lock screen.
+        self.assertNotIn("set_boolean('screen-keyboard-enabled'", script)
+        for name in ("us", "th"):
+            self.assertIn("AE01", json.loads((osk / f"keycodes/{name}.json").read_text()))
+        self.assertTrue((osk / "LICENSE").is_file())
+        self.assertEqual([p.name for p in osk.rglob("*") if p.suffix in (".orig", ".rej")], [])
+        for path in [osk, *osk.rglob("*")]:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o755 if path.is_dir() else 0o644, path)
+
+    def test_osk_with_another_checksum_is_refused(self):
+        copy = self.root / "project"
+        (copy / "scripts").mkdir(parents=True)
+        (copy / "vendor/gjs-osk").mkdir(parents=True)
+        for path in (PROJECT / "vendor/gjs-osk").iterdir():
+            (copy / "vendor/gjs-osk" / path.name).write_bytes(path.read_bytes())
+        archive = copy / "vendor/gjs-osk/gjsosk-bc1bddf.zip"
+        archive.write_bytes(archive.read_bytes() + b"x")
+        self.assertIn("checksum", self.step(f"PORT_DIR={copy}; unpack_gjs_osk", expected=1))
+        self.assertFalse((self.root / self.OSK).exists())
 
 
 if __name__ == "__main__":

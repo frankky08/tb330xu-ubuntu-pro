@@ -59,6 +59,8 @@
 - **ทดสอบคีย์บอร์ดแล้ว** กับ GNOME Shell 46.0 จริงแบบ headless ที่ 1280x800 ด้วย `vendor/gjs-osk/shell-test.py` (จอสัมผัสจำลอง) ยังต้องวัด CPU บนแท็บเล็ต เพราะ extension เช็กตำแหน่ง pointer ทุก 50 ms
 - **สิทธิ์ `/dev/*`:** ตารางของ Android ให้ uid 1000 (`system`) เป็นเจ้าของหลาย node แต่ uid 1000 ที่นี่คือผู้ใช้เดสก์ท็อป `rootfs/device-policy.py` เปลี่ยนทุกกฎที่อ้าง id ตั้งแต่ 1000 (ทั้ง `/dev` และ `/sys`) เป็นของ root แล้วให้สิทธิ์ผ่านกลุ่มแทน: `snd` = audio, `dri/card*` กับกล้อง = video, `renderD*` = render, `rfkill` = netdev ส่วน `ttyC*`, WMT, `rtc0` และ `vhost-vsock` เป็นของ root เท่านั้น ตารางเดียวกันนี้สร้าง `/etc/udev/rules.d/98-tb330xu-devices.rules` ด้วย เพราะ udev กับ `tb330fu-devd` ตั้งสิทธิ์ node เดียวกัน
 - **uaccess ใช้ไม่ได้บน kernel นี้:** tmpfs ไม่รองรับ ACL (`setfacl` บน kernel ที่แฟลชคืน `Operation not supported`) สิทธิ์จึงมาจากกลุ่มอย่างเดียว บนแท็บเล็ต `ubuntu` อยู่ใน `audio`, `video`, `render`, `netdev` ครบ และ Layer 1 จะล้มถ้าขาดกลุ่มใดหรือเปิด node ที่จำเป็นไม่ได้
+- **SSH เฉพาะสาย USB:** `tb330xu-ssh-firewall.service` ปิดพอร์ต 22 ทุก interface ยกเว้น `lo` กับ `usb0` ทั้ง IPv4/IPv6 ก่อน network ขึ้น เปิดเองด้วย `sudo tb330xu-ssh-wifi on` kernel นี้ไม่มี nf_tables จึงใช้ `iptables-legacy`/`ip6tables-legacy` กฎอ้างชื่อ interface เท่านั้น จึงใส่ได้ก่อน `usb0` เกิด ถ้าใส่กฎไม่ได้ unit จะขึ้น failed แต่ sshd ยังเปิดแบบ key-only
+- **ลองกับ kernel ที่แฟลชไว้ใน QEMU แล้ว:** `usb0` ต่อได้ทั้งก่อนและหลังลบแล้วสร้างใหม่ Wi-Fi ถูกปฏิเสธทั้ง IPv4, IPv6 และ link-local และพอร์ตอื่นไม่ถูกกระทบ
 
 ## File Map
 

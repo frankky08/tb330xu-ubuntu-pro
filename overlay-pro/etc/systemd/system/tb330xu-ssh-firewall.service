@@ -1,0 +1,16 @@
+[Unit]
+Description=TB330XU: SSH over USB only, unless tb330xu-ssh-wifi opened it
+DefaultDependencies=no
+Wants=network-pre.target
+After=local-fs.target
+Before=network-pre.target ssh.service ssh.socket shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/tb330xu-ssh-wifi apply
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

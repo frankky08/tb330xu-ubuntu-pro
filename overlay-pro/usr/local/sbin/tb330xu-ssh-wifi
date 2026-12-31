@@ -1,0 +1,59 @@
+#!/bin/bash
+# tb330xu-ssh-wifi on|off|status|apply: may SSH be reached from Wi-Fi and other networks, or only over the USB cable?
+#
+# The kernel has no nf_tables, so this uses the legacy tables. The rules name lo and usb0 as the open interfaces and need
+# neither of them to exist: usb0 appears late and comes back after every replug.
+set -uo pipefail
+
+FLAG=/etc/tb330xu/ssh-wifi
+CHAIN=TB330XU-SSH
+
+usage() {
+    echo "usage: tb330xu-ssh-wifi on|off|status" >&2
+    exit 2
+}
+
+apply() {
+    local tool rules failed=0
+    rules=":$CHAIN - [0:0]"
+    if [[ ! -e "$FLAG" ]]; then
+        rules+=$'\n'"-A $CHAIN -i lo -j RETURN"
+        rules+=$'\n'"-A $CHAIN -i usb0 -j RETURN"
+        rules+=$'\n'"-A $CHAIN -p tcp -j REJECT --reject-with tcp-reset"
+    fi
+    for tool in iptables-legacy ip6tables-legacy; do
+        # --noflush leaves other chains alone; naming our chain empties and refills it in one step
+        if ! printf '*filter\n%s\nCOMMIT\n' "$rules" | "/usr/sbin/$tool-restore" -w 5 --noflush; then
+            echo "tb330xu-ssh-wifi: $tool-restore failed" >&2
+            failed=1
+            continue
+        fi
+        "/usr/sbin/$tool" -w 5 -C INPUT -p tcp --dport 22 -j "$CHAIN" 2>/dev/null ||
+            "/usr/sbin/$tool" -w 5 -I INPUT -p tcp --dport 22 -j "$CHAIN" || {
+                echo "tb330xu-ssh-wifi: $tool failed" >&2
+                failed=1
+            }
+    done
+    return "$failed"
+}
+
+status() {
+    if [[ -e "$FLAG" ]]; then
+        echo 'SSH is open on every network, Wi-Fi included (key only)'
+    else
+        echo 'SSH is open over USB only (192.168.7.2)'
+    fi
+}
+
+[[ $# -eq 1 ]] || usage
+case "$1" in
+    on|off|apply) [[ $EUID -eq 0 ]] || { echo 'run this with sudo' >&2; exit 1; } ;;
+    status) status; exit ;;
+    *) usage ;;
+esac
+case "$1" in
+    on) mkdir -p "${FLAG%/*}" && : > "$FLAG" || exit 1 ;;
+    off) rm -f "$FLAG" || exit 1 ;;
+esac
+apply || exit 1
+status

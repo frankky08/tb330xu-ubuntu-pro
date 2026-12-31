@@ -125,6 +125,7 @@ fastboot reboot
 2. หน้า GDM เปิดแป้นพิมพ์บนหน้าจอ (On-Screen Keyboard) ให้อัตโนมัติ — แตะช่องรหัสผ่านเพื่อพิมพ์และตั้งรหัสผ่านใหม่ของตนเอง
    - *Fallback ฮาร์ดแวร์:* หากทัชสกรีนขัดข้องระหว่างตั้งรหัสครั้งแรก สามารถเสียบคีย์บอร์ด USB-C (ผ่านตัวแปลง OTG) พิมพ์ที่หน้า GDM ได้ทันที (`CONFIG_USB_HID=y` + `tb330fu-otg.service`)
 3. **สำหรับนักพัฒนา/ผู้ทดสอบเครื่องจริง (`TB_SSH_PUBKEY`):** หากต้องการเข้า SSH ผ่าน USB-NCM (`ssh ubuntu@192.168.7.2`) ตั้งแต่วินาทีแรกที่บูตโดยไม่ต้องพึ่งหน้าจอ สามารถส่ง `TB_SSH_PUBKEY=/path/to/id_ed25519.pub` ตอน build rootfs (หรือแปลง `simg2img` → mount `ext4` บน Linux PC เพื่อวาง `/home/ubuntu/.ssh/authorized_keys` owner `1000:1000` mode `0600` แล้วแปลงกลับด้วย `img2simg` ก่อนแฟลช) ผู้ที่ build แบบส่วนตัวสามารถส่ง `TB_USER_PASSWORD_HASH` (`$6$` หรือ `$y$`) ให้ `scripts/apply-tb330xu-pro-layer.sh` ได้เช่นกัน (ห้ามใส่ hash ลง repo)
+4. **SSH เปิดเฉพาะสาย USB (`usb0`):** Wi-Fi และเครือข่ายอื่นถูกปฏิเสธทั้ง IPv4 และ IPv6 เปิดเองด้วย `sudo tb330xu-ssh-wifi on` ปิดด้วย `off` และดูสถานะด้วย `status` ค่านี้อยู่ต่อหลังรีบูต
 
 ### 3. Rollback
 

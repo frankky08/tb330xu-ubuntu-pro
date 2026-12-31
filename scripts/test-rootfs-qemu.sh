@@ -308,6 +308,13 @@ for marker in no-gpu gpu-started; do
 done
 systemctl --root=/ is-enabled --quiet tb330fu-ssh-hostkeys.service || fail 'SSH key provisioning disabled'
 if compgen -G '/etc/ssh/ssh_host_*_key' >/dev/null; then fail 'image contains SSH host keys'; fi
+# BEGIN SSH
+systemctl --root=/ is-enabled --quiet tb330xu-ssh-firewall.service || fail 'SSH firewall disabled'
+for tool in iptables-legacy ip6tables-legacy iptables-legacy-restore ip6tables-legacy-restore tb330xu-ssh-wifi; do
+    [[ -x "$(command -v "$tool")" ]] || fail "missing $tool"
+done
+[[ "$(tb330xu-ssh-wifi status)" == *'over USB only'* ]] || fail 'the image opens SSH on Wi-Fi'
+# END SSH
 compgen -G '/etc/systemd/zram-generator.conf.d/*.conf' >/dev/null ||
     [[ -s /etc/systemd/zram-generator.conf || -s /etc/default/zramswap ||
        -s /etc/systemd/system/tb330fu-zram.service ]] || fail 'missing ZRAM config'
@@ -657,6 +664,15 @@ while read -r unit; do
         { echo "Expected a hardware mask for $unit"; exit 1; }
 done < /etc/tb330-qemu-masks
 systemctl is-active --quiet tb330fu-ssh-hostkeys.service
+# The same result on the generic kernel for both families: only lo and usb0 get to sshd.
+systemctl is-active --quiet tb330xu-ssh-firewall.service
+for tool in iptables-legacy ip6tables-legacy; do
+    rules=$("$tool" -w 5 -S)
+    [[ "$rules" == *'-A INPUT -p tcp -m tcp --dport 22 -j TB330XU-SSH'* && "$(grep '^-A TB330XU-SSH ' <<< "$rules")" == \
+'-A TB330XU-SSH -i lo -j RETURN
+-A TB330XU-SSH -i usb0 -j RETURN
+-A TB330XU-SSH -p tcp -j REJECT --reject-with tcp-reset' ]] || { echo "$tool does not close SSH on Wi-Fi: $rules"; exit 1; }
+done
 test -s /etc/ssh/ssh_host_ed25519_key
 ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
 failed=$(systemctl --failed --plain --no-legend)

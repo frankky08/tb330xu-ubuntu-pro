@@ -1,0 +1,110 @@
+"""Run test-hw-extras.py PATCHED_XU_TREE [-v]: sensor and camera bring-up against a fake /sys, without hardware."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class HwExtrasTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for path in ("bin", "dev", "sys/module", "etc/default", "var/lib/tb330fu", "usr/lib/tb330fu/modules",
+                     "usr/libexec", "mnt/android/vendor_dlkm_a/lib/modules"):
+            (self.root / path).mkdir(parents=True)
+        text = SCRIPT.read_text()
+        self.vendor = text[text.index("for m in mtk-dvfsrc-helper"):].split("; do")[0].split()[3:]
+        self.vendor += text[text.index("for m in gz_trusty_mod"):].split("; do")[0].replace("\\\n", " ").split()[3:]
+        for name in self.vendor:
+            (self.root / f"mnt/android/vendor_dlkm_a/lib/modules/{name}.ko").write_text("ko")
+        for name in ("tb330xu_backlight", "tb330xu_ged_ge", "tb330fu_iio", "v4l2loopback-tb330fu"):
+            (self.root / f"usr/lib/tb330fu/modules/{name}.ko").write_text("ko")
+        self.marker = self.root / "var/lib/tb330fu/hw-extras-started"
+        # soc:mtk_leds does not exist under simpledrm, so the backlight bridge can never load there.
+        self.tool("insmod", f"""
+n=$(basename "$1" .ko)
+[ -e {self.marker} ] && m=marked || m=unmarked
+echo "$n $m" >> {self.root}/loads
+case " tb330xu_backlight $BROKEN " in *" $n "*) echo "insmod: ERROR: No such device" >&2; exit 1 ;; esac""")
+        self.tool("python3", 'case "$2" in --slot) echo _a ;; esac')
+        self.tool("systemd-run", f'echo "$*" >> {self.root}/timer; exit "${{TIMER_RC:-0}}"')
+        self.tool("sync", "")
+
+    def tool(self, name, body):
+        path = self.root / "bin" / name
+        path.write_text("#!/bin/sh\n" + body + "\n")
+        path.chmod(0o755)
+
+    def run_script(self, mode="simpledrm", **env):
+        (self.root / "etc/default/tb330xu").write_text(f"TB_DRM_MODE={mode}\n")
+        text = SCRIPT.read_text()
+        for path in ("/dev/", "/sys/module", "/etc/default", "/var/lib/tb330fu", "/usr/lib/tb330fu", "/mnt/android",
+                     "/usr/bin/v4l2-ctl"):
+            text = text.replace(path, str(self.root) + path)
+        script = self.root / "hw-extras.sh"
+        script.write_text(text)
+        return subprocess.run(["bash", script], env={**os.environ, "PATH": f"{self.root}/bin:{os.environ['PATH']}", **env},
+                              text=True, capture_output=True, timeout=30)
+
+    def loads(self):
+        path = self.root / "loads"
+        lines = path.read_text().splitlines() if path.exists() else []
+        path.unlink(missing_ok=True)
+        return [line.split()[0] for line in lines], {line.split()[1] for line in lines}
+
+    def test_everything_after_the_backlight_is_loaded(self):
+        for mode in ("simpledrm", "mdrm"):
+            with self.subTest(mode=mode):
+                self.marker.unlink(missing_ok=True)
+                result = self.run_script(mode)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                names, _ = self.loads()
+                self.assertNotIn("tb330xu_backlight", names)
+                self.assertEqual(sorted(names),
+                                 sorted(self.vendor + ["tb330xu_ged_ge", "tb330fu_iio", "v4l2loopback-tb330fu"]))
+
+    def test_marker_covers_every_load_and_expires(self):
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.loads()[1], {"marked"})
+        self.assertTrue(self.marker.exists())
+        timer = (self.root / "timer").read_text()
+        self.assertIn("--on-active=120", timer)
+        self.assertIn(str(self.marker), timer)
+
+    def test_crash_during_bring_up_skips_one_boot(self):
+        self.marker.touch()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("skip", result.stdout)
+        self.assertEqual(self.loads()[0], [])
+        self.assertFalse(self.marker.exists())
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertTrue(self.loads()[0])
+
+    def test_ordinary_failure_is_not_a_crash(self):
+        result = self.run_script(BROKEN="sensorHub")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("sensorHub", result.stderr)
+        self.assertFalse(self.marker.exists())
+
+    def test_marker_does_not_outlive_a_missing_timer(self):
+        self.assertEqual(self.run_script(TIMER_RC="1").returncode, 0)
+        self.assertFalse(self.marker.exists())
+
+    def test_switch_off(self):
+        (self.root / "var/lib/tb330fu/no-hw-extras").touch()
+        self.assertEqual(self.run_script().returncode, 0)
+        self.assertEqual(self.loads()[0], [])
+
+    def test_clean_shutdown_clears_the_marker(self):
+        unit = (XU / "overlay/etc/systemd/system/tb330xu-hw-extras.service").read_text().splitlines()
+        self.assertIn("ExecStop=/bin/rm -f /var/lib/tb330fu/hw-extras-started", unit)
+
+
+if __name__ == "__main__":
+    XU = Path(sys.argv.pop(1)).resolve()
+    SCRIPT = XU / "overlay/usr/libexec/tb330xu-hw-extras.sh"
+    unittest.main()

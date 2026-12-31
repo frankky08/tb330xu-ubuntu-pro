@@ -203,8 +203,8 @@ apt_get() { in_root apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Optio
 mount_into() { # mount-args..., last argument = directory inside the rootfs
     local target=${!#}
     mkdir -p -- "$target"
-    if mountpoint -q -- "$target"; then return 0; fi
-    mount "$@"
+    # A retry inherits mounts left by an interrupted build. Cleanup owns those too.
+    if ! mountpoint -q -- "$target"; then mount "$@"; fi
     MOUNTED+=("$target")
 }
 

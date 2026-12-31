@@ -59,6 +59,16 @@ class ProLayerTest(unittest.TestCase):
                 self.step("trap cleanup EXIT; MOUNTED=(/r/proc /r/dev /r/run) RESOLV_SAVED=1", expected, **env)
         self.step("trap cleanup EXIT; exit 7", 7, **env)
 
+    def test_retry_cleans_existing_and_new_mounts_in_reverse_order(self):
+        log = self.root / "mounts"
+        self.fake("mountpoint", '[[ ${!#} == "$R/dev" ]]')
+        self.fake("mount", f'echo "mount ${{!#}}" >> "{log}"')
+        env = self.fake("umount", f'echo "umount ${{!#}}" >> "{log}"')
+        self.step('export R; trap cleanup EXIT; mount_into --bind /dev "$R/dev"; '
+                  'mount_into --bind /dev/pts "$R/dev/pts"; exit 7', 7, **env)
+        self.assertEqual(log.read_text().splitlines(), [
+            f"mount {self.root}/dev/pts", f"umount {self.root}/dev/pts", f"umount {self.root}/dev"])
+
     def test_overlay_that_cannot_be_listed_stops_the_build(self):
         env = self.fake("find", '/usr/bin/find "$@" | head -z -n 3; exit 1')
         self.assertIn("cannot list", self.step("install_file() { :; }; write_config() { :; }; install_overlay", 1, **env))

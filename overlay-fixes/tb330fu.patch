@@ -1,5 +1,5 @@
 diff --git a/rootfs/build-rootfs.sh b/rootfs/build-rootfs.sh
-index e9bf293..523790d 100755
+index e9bf293..7315414 100755
 --- a/rootfs/build-rootfs.sh
 +++ b/rootfs/build-rootfs.sh
 @@ -58,7 +58,12 @@ EOF
@@ -16,7 +16,7 @@ index e9bf293..523790d 100755
  [ -n "${TB_WITH_PLASMA:-}" ] && pk="$pk $(grep -v -E '^\s*(#|$)' "$TB_ROOT/rootfs/packages-plasma.txt" | tr '\n' ' ')"
  sh_chroot apt-get update
  # shellcheck disable=SC2086
-@@ -72,42 +77,90 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
+@@ -72,42 +77,91 @@ if [ -n "${TB_SSH_PUBKEY:-}" ]; then
      install -d -m 0700 -o 1000 -g 1000 "$R/home/$TB_USER/.ssh"
      install -m 0600 -o 1000 -g 1000 "$TB_SSH_PUBKEY" "$R/home/$TB_USER/.ssh/authorized_keys"
  fi
@@ -47,7 +47,8 @@ index e9bf293..523790d 100755
 -aarch64-linux-gnu-gcc -static -O2 -g0 -std=c11 -Wall -Wextra -Wpedantic "$TB_UPSTREAM/src/devd/tb330fu-devd.c" "$TB_UPSTREAM/src/devd/generated_ueventd_policy.c" -o "$R/usr/local/sbin/tb330fu-devd"
 +DEVD_POLICY="$TB_UPSTREAM/src/devd/generated_ueventd_policy.c"
 +if [ "${TB_XU_ROOTFS:-0}" = 1 ]; then
-+    python3 "$TB_ROOT/rootfs/device-policy.py" "$DEVD_POLICY" "$TB_ROOTFS_WORK/device-policy.c"
++    install -d "$R/etc/udev/rules.d"
++    python3 "$TB_ROOT/rootfs/device-policy.py" "$DEVD_POLICY" "$TB_ROOTFS_WORK/device-policy.c" "$R/etc/group" "$R/etc/udev/rules.d/98-tb330xu-devices.rules"
 +    DEVD_POLICY="$TB_ROOTFS_WORK/device-policy.c"
 +fi
 +aarch64-linux-gnu-gcc -static -O2 -g0 -std=c11 -Wall -Wextra -Wpedantic -I "$TB_UPSTREAM/src/devd" "$TB_UPSTREAM/src/devd/tb330fu-devd.c" "$DEVD_POLICY" -o "$R/usr/local/sbin/tb330fu-devd"
@@ -161,38 +162,94 @@ index 56132c2..8704ba1 100755
  cp "$HERE/conn-order-bt.txt" "$OUT/conn/order_bt.txt"
 diff --git a/rootfs/device-policy.py b/rootfs/device-policy.py
 new file mode 100755
-index 0000000..b993d15
+index 0000000..db36021
 --- /dev/null
 +++ b/rootfs/device-policy.py
-@@ -0,0 +1,28 @@
+@@ -0,0 +1,84 @@
 +#!/usr/bin/env python3
-+"""device-policy.py POLICY.c OUT.c: add the rules that Ubuntu needs to the device rights of tb330fu-devd.
++"""device-policy.py POLICY.c OUT.c GROUP_FILE OUT.rules: give the device nodes to Ubuntu's users instead of Android's.
 +
-+tb330fu-devd applies Android's ueventd rules, also when a device reports a change later on, so a udev rule or a chmod after
-+boot does not last. The last matching rule wins, therefore these go to the end of the table."""
++tb330fu-devd applies Android's ueventd rules, also when a device reports a change later on. There 1000 is the user "system",
++but here it is the desktop account, and 1001 (radio) is the next account that somebody adds. So every rule that names such an
++id becomes root only, and RULES says who gets what instead. They go to the end of the table, where the last match wins.
++
++udev sets rights on the same nodes, in no fixed order with devd. The same RULES are therefore written for udev as well.
++Access comes from groups alone: the tmpfs of this kernel has no ACLs, so the "uaccess" tag of udev does nothing."""
++import re
 +import sys
 +
++ANDROID_ID = 1000
 +RULES = [
-+    ("/dev/fuse", 0o666, 0, 0),     # Android has no rule for it. Flatpak and AppImage mount as the user
-+    ("/dev/rtc0", 0o600, 0, 0),     # Android gives it to uid 1000 (system), which is the desktop account here
++    ("fuse", 0o666, "root"),            # Android has no rule for it. Flatpak and AppImage mount as the user
++    ("rtc0", 0o600, "root"),
++    ("snd/*", 0o660, "audio"),
++    ("dri/*", 0o660, "video"),
++    ("dri/renderD*", 0o660, "render"),
++    ("graphics/*", 0o660, "video"),
++    ("video*", 0o660, "video"),
++    ("media*", 0o660, "video"),
++    ("v4l-subdev*", 0o660, "video"),
++    ("dma_heap/*", 0o660, "video"),
++    ("input/*", 0o660, "input"),
++    ("rfkill", 0o660, "netdev"),        # the Wi-Fi and Bluetooth switches of GNOME
++    ("ttyUSB*", 0o660, "dialout"),
++    ("ttyACM*", 0o660, "dialout"),
++    ("ttyC*", 0o600, "root"),           # AT commands to the modem. Ubuntu's own rule would give it to dialout
++    ("bus/usb/*", 0o664, "root"),
++    ("kvm", 0o660, "kvm"),
++    ("vhost-vsock", 0o600, "root"),
++    ("vfio/*", 0o600, "root"),
++    ("gzvm", 0o600, "root"),
++    ("pmsg0", 0o200, "root"),
 +]
 +
-+source, out = sys.argv[1:]
++
++def table(text, name, row, extra=""):
++    """Rewrite the rows of one table; its length must agree before and after."""
++    start = f"const struct {name}_policy tb_{name}_policy[] = {{\n"
++    begin = text.find(start) + len(start)
++    end = text.find(f"}};\nconst size_t tb_{name}_policy_count = ", begin)
++    if text.count(start) != 1 or end < 0:
++        sys.exit(f"{source}: tb_{name}_policy is not where it was, check {sys.argv[0]}")
++    rows = text[begin:end].splitlines()
++    count = f"tb_{name}_policy_count = {len(rows)}u;"
++    if text.count(count) != 1:
++        sys.exit(f"{source}: tb_{name}_policy_count does not match the table")
++    rows = [row(line) for line in rows] + extra.splitlines()
++    return (text[:begin] + "".join(line + "\n" for line in rows) + text[end:]).replace(
++        count, f"tb_{name}_policy_count = {len(rows)}u;")
++
++
++def root_only(keep):
++    def rewrite(line):
++        # path, [attribute,] file, mode, uid, gid, line number
++        match = re.fullmatch(r'( \{(?:"[^"]*",){2,3})(\d+)u,(\d+),(\d+)(,\d+u\},)(?: /\*.*\*/)?', line)
++        if not match:
++            sys.exit(f"{source}: cannot read the rule {line}")
++        head, mode, uid, gid, tail = match.groups()
++        if max(int(uid), int(gid)) < ANDROID_ID:
++            return line
++        return f"{head}{int(mode) & keep}u,0,0{tail}"
++    return rewrite
++
++
++source, out, group_file, rules_file = sys.argv[1:]
++with open(group_file) as f:
++    groups = {name: int(gid) for name, _, gid, _ in (line.rstrip("\n").split(":") for line in f)}
++missing = {group for _, _, group in RULES} - set(groups)
++if missing:
++    sys.exit(f"{group_file} lacks the groups {', '.join(sorted(missing))}")
 +with open(source) as f:
-+    text = f.read()
-+name = "const struct dev_policy tb_dev_policy[] = {\n"
-+start = text.find(name)
-+end = text.find("};\nconst size_t tb_dev_policy_count = ", start)
-+if text.count(name) != 1 or end < 0:
-+    sys.exit(f"{source}: tb_dev_policy is not where it was, check the rules in {sys.argv[0]}")
-+rows = text[start + len(name):end].splitlines()
-+count = f"tb_dev_policy_count = {len(rows)}u;"
-+if text.count(count) != 1:
-+    sys.exit(f"{source}: tb_dev_policy_count does not match the table")
-+extra = "".join(f' {{"{path}","device-policy.py",{mode}u,{uid},{gid},0u}},\n' for path, mode, uid, gid in RULES)
-+text = text[:end] + extra + text[end:]
++    policy = f.read()
++added = "".join(f' {{"/dev/{path}","device-policy.py",{mode}u,0,{groups[group]},0u}},\n' for path, mode, group in RULES)
++policy = table(policy, "dev", root_only(0o600), added)
++policy = table(policy, "sys", root_only(0o644))     # readable as before, writable for root
 +with open(out, "w") as f:
-+    f.write(text.replace(count, f"tb_dev_policy_count = {len(rows) + len(RULES)}u;"))
++    f.write(policy)
++with open(rules_file, "w") as f:
++    f.write("# Written by rootfs/device-policy.py: the same rights as in tb330fu-devd. The last match counts.\n")
++    f.write("# gids in tb330fu-devd: " + " ".join(f"{name}={groups[name]}" for name in sorted({group for _, _, group in RULES})) + "\n")
++    f.writelines(f'ENV{{DEVNAME}}=="/dev/{path}", OWNER="root", GROUP="{group}", MODE="{mode:04o}"\n' for path, mode, group in RULES)
 diff --git a/rootfs/make-image.sh b/rootfs/make-image.sh
 index edd770d..0dda7f7 100755
 --- a/rootfs/make-image.sh
@@ -332,10 +389,10 @@ index 7c2db53..556e81b 100755
 +    /bin/sh -c "rm -f $D/audio-started && sync" || { rm -f "$D/audio-started" && sync || exit 1; }
  exit 0
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-conn.sh b/rootfs/overlay/usr/libexec/tb330fu-conn.sh
-index f579e62..f9146ac 100755
+index f579e62..96d5175 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-conn.sh
 +++ b/rootfs/overlay/usr/libexec/tb330fu-conn.sh
-@@ -70,6 +70,8 @@ fi
+@@ -70,9 +70,10 @@ fi
  
  # 5. Bluetooth
  for m in bluetooth btbcm btqca hci_uart; do ins "$C/$m.ko" || exit 1; done
@@ -343,7 +400,10 @@ index f579e62..f9146ac 100755
 +for m in rfcomm hidp; do ins "$C/$m.ko"; done
  ins "$C/bt_drv_connac1x.ko" || exit 1
  systemctl start --no-block tb330fu-btd.service
- [ -c /dev/rfkill ] && chmod 0666 /dev/rfkill
+-[ -c /dev/rfkill ] && chmod 0666 /dev/rfkill
+ K "connectivity bring-up done"
+ # survived the bring-up: drop the crash marker shortly after (a timer unit, independent of this script and of the service cgroup)
+ systemd-run --quiet --no-block --unit=tb330fu-conn-guard-clear --on-active=20 /bin/sh -c "rm -f $D/conn-started; sync" 2>/dev/null || rm -f "$D/conn-started"
 diff --git a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh b/rootfs/overlay/usr/libexec/tb330fu-gpu.sh
 index 68acc9c..2ef23bb 100755
 --- a/rootfs/overlay/usr/libexec/tb330fu-gpu.sh

@@ -57,6 +57,8 @@
 
 - **คีย์บอร์ดบนจอ (GJS OSK `bc1bddf`):** ตัวต้นฉบับบอกว่ารองรับ GNOME 46 แต่สร้างคีย์บอร์ดไม่ได้ เพราะเรียก `global.stage.context` ที่มีตั้งแต่ GNOME 47 `vendor/gjs-osk/tb330xu.patch` แก้ข้อนี้ และแก้เรื่องต่อไปนี้: ไม่เขียน `screen-keyboard-enabled=false` ลงค่าผู้ใช้ (หลังไฟดับหน้าจอล็อกจะไม่มีคีย์บอร์ด), ซ่อนคีย์บอร์ดเดิมหลังสร้างตัวใหม่สำเร็จเท่านั้น, ไม่ทิ้งปุ่มเมื่อสองนิ้วยกพร้อมกัน, ไม่มี animation, เพิ่มปุ่มภาษาและ layout `Tablet US`, รวมส่วนแก้จาก PR #180 ของต้นทาง
 - **ทดสอบคีย์บอร์ดแล้ว** กับ GNOME Shell 46.0 จริงแบบ headless ที่ 1280x800 ด้วย `vendor/gjs-osk/shell-test.py` (จอสัมผัสจำลอง) ยังต้องวัด CPU บนแท็บเล็ต เพราะ extension เช็กตำแหน่ง pointer ทุก 50 ms
+- **สิทธิ์ `/dev/*`:** ตารางของ Android ให้ uid 1000 (`system`) เป็นเจ้าของหลาย node แต่ uid 1000 ที่นี่คือผู้ใช้เดสก์ท็อป `rootfs/device-policy.py` เปลี่ยนทุกกฎที่อ้าง id ตั้งแต่ 1000 (ทั้ง `/dev` และ `/sys`) เป็นของ root แล้วให้สิทธิ์ผ่านกลุ่มแทน: `snd` = audio, `dri/card*` กับกล้อง = video, `renderD*` = render, `rfkill` = netdev ส่วน `ttyC*`, WMT, `rtc0` และ `vhost-vsock` เป็นของ root เท่านั้น ตารางเดียวกันนี้สร้าง `/etc/udev/rules.d/98-tb330xu-devices.rules` ด้วย เพราะ udev กับ `tb330fu-devd` ตั้งสิทธิ์ node เดียวกัน
+- **uaccess ใช้ไม่ได้บน kernel นี้:** tmpfs ไม่รองรับ ACL (`setfacl` บน kernel ที่แฟลชคืน `Operation not supported`) สิทธิ์จึงมาจากกลุ่มอย่างเดียว บนแท็บเล็ต `ubuntu` อยู่ใน `audio`, `video`, `render`, `netdev` ครบ และ Layer 1 จะล้มถ้าขาดกลุ่มใดหรือเปิด node ที่จำเป็นไม่ได้
 
 ## File Map
 

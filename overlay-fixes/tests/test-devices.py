@@ -1,8 +1,10 @@
 """Run test-devices.py PATCHED_FU_TREE DEVD_SOURCE_DIR [-v]: device rights and Bluetooth modules, without hardware.
 
 DEVD_SOURCE_DIR is src/devd of the upstream project that scripts/kernel/fetch-upstream.sh fetches."""
+import fnmatch
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,19 @@ int main(int argc, char **argv) {
     return dev_fd < 0;
 }
 """
+# Only root exists for a test without privileges, so what devd asks for is printed instead of done.
+RECORD = """
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define fchmodat(fd, name, mode, flags) (printf("%s %04o ", name, (unsigned)(mode)), 0)
+#define fchownat(fd, name, uid, gid, flags) (printf("%u:%u\\n", (unsigned)(uid), (unsigned)(gid)), 0)
+"""
+GROUPS = {"root": 0, "dialout": 20, "audio": 29, "video": 44, "netdev": 103, "kvm": 994, "render": 993, "input": 996}
+# What the desktop account gets on the tablet: these groups. uaccess ACLs do not work, its tmpfs has no support for them.
+MEMBER = {"dialout", "audio", "video", "netdev", "render", "input"}
 
 
 class DevicesTest(unittest.TestCase):
@@ -27,30 +42,77 @@ class DevicesTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
-    def modes(self, policy, *names):
-        """What the real tb330fu-devd code does to these nodes. In the namespace only root exists, so a node that it
-        gives to another user fails."""
-        (self.root / "harness.c").write_text(HARNESS)
-        subprocess.run(["gcc", "-w", "-I", DEVD, self.root / "harness.c", policy, "-o", self.root / "harness"], check=True)
-        dev = self.root / "dev"
-        dev.mkdir()
-        for name in names:
-            (dev / name).touch()
-        result = subprocess.run(["unshare", "-Ur", self.root / "harness", dev, *names], text=True, capture_output=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("failed", result.stdout + result.stderr)
-        return {name: oct((dev / name).stat().st_mode & 0o7777) for name in names}
-
-    def policy(self, source, expected=0):
-        out = self.root / "policy.c"
-        result = subprocess.run([sys.executable, FU / "rootfs/device-policy.py", source, out], text=True, capture_output=True)
+    def policy(self, source, expected=0, groups=GROUPS):
+        out, rules = self.root / "policy.c", self.root / "98.rules"
+        (self.root / "group").write_text("".join(f"{name}:x:{gid}:\n" for name, gid in groups.items()))
+        result = subprocess.run([sys.executable, FU / "rootfs/device-policy.py", source, out, self.root / "group", rules],
+                                text=True, capture_output=True)
         self.assertEqual(result.returncode, expected, result.stderr)
-        return out
+        return out, rules
 
-    def test_fuse_and_clock(self):
-        out = self.policy(DEVD / "generated_ueventd_policy.c")
-        # fuse: Flatpak and AppImage mount as the user. rtc0: Android's uid 1000 (system) is the desktop account here.
-        self.assertEqual(self.modes(out, "fuse", "rtc0", "unlisted"), {"fuse": "0o666", "rtc0": "0o600", "unlisted": "0o600"})
+    def devd(self, *names):
+        """{name: (mode, uid, gid)} from the real tb330fu-devd code."""
+        out, _ = self.policy(DEVD / "generated_ueventd_policy.c")
+        (self.root / "harness.c").write_text(RECORD + HARNESS)
+        subprocess.run(["gcc", "-w", "-I", DEVD, self.root / "harness.c", out, "-o", self.root / "harness"], check=True)
+        lines = subprocess.run([self.root / "harness", "/", *names], text=True, capture_output=True, check=True).stdout.split("\n")
+        return {name: (mode, *map(int, ids.split(":"))) for name, mode, ids in map(str.split, filter(None, lines))}
+
+    def udev(self, *names):
+        """{name: (mode, uid, gid)} from the udev rules; the last match counts there as well."""
+        _, rules = self.policy(DEVD / "generated_ueventd_policy.c")
+        found = {}
+        for line in rules.read_text().splitlines():
+            if not line or line.startswith("#"):
+                continue
+            match = re.fullmatch(r'ENV\{DEVNAME\}=="/dev/([^"]+)", OWNER="root", GROUP="([a-z]+)", MODE="(0[0-7]{3})"', line)
+            self.assertTrue(match, line)
+            for name in names:
+                if fnmatch.fnmatchcase(name, match[1]):
+                    found[name] = (match[3], 0, GROUPS[match[2]])
+        return found
+
+    DESKTOP = {"snd/controlC0": "audio", "snd/pcmC0D0p": "audio", "dri/card0": "video", "dri/renderD128": "render",
+               "rfkill": "netdev", "video10": "video", "media0": "video", "v4l-subdev3": "video", "dma_heap/system": "video",
+               "input/event4": "input", "ttyUSB0": "dialout"}
+    ROOT = {"rtc0": "0600", "RT_Monitor": "0600", "stpwmt": "0600", "wmtdetect": "0600", "fw_log_wmt": "0600", "wmtWifi": "0600",
+            "stpbt": "0600", "ttyC0": "0600", "ttyC5": "0600", "ccci_monitor": "0600", "hidraw0": "0600", "kick_powerkey": "0600",
+            "access-kregistry": "0600", "camera-isp": "0600", "mali0": "0600", "mobicore-user": "0600", "vhost-vsock": "0600",
+            "pmsg0": "0200", "unlisted": "0600"}
+
+    def test_desktop_devices_are_open_to_groups_of_the_account(self):
+        want = {name: ("0660", 0, GROUPS[group]) for name, group in self.DESKTOP.items()}
+        self.assertLessEqual(set(self.DESKTOP.values()), MEMBER)
+        self.assertEqual(self.devd(*want), want)
+        self.assertEqual(self.udev(*want), want)
+
+    def test_everything_else_belongs_to_root(self):
+        want = {name: (mode, 0, 0) for name, mode in self.ROOT.items()}
+        self.assertEqual(self.devd(*want), want)
+
+    def test_udev_does_not_open_the_modem_again(self):
+        # Ubuntu's 50-udev-default.rules gives tty[A-Z]*[0-9] to dialout.
+        self.assertEqual(self.udev("ttyC0", "vhost-vsock"), {"ttyC0": ("0600", 0, 0), "vhost-vsock": ("0600", 0, 0)})
+
+    def test_public_devices_stay_public(self):
+        names = ("null", "zero", "full", "random", "urandom", "tty", "ptmx", "fuse")
+        self.assertEqual(self.devd(*names), {name: ("0666", 0, 0) for name in names})
+
+    def test_no_rule_names_an_android_id(self):
+        # Ids from 1000 are people here: 1000 is the desktop account, 1001 the next one that somebody adds.
+        out, _ = self.policy(DEVD / "generated_ueventd_policy.c")
+        rows = re.findall(r'^ \{"(/[^"]+)",.*?"[^"]*",(\d+)u,(\d+),(\d+),\d+u\}', out.read_text(), re.M)
+        self.assertGreater(len(rows), 180)
+        self.assertEqual([row for row in rows if int(row[2]) >= 1000 or int(row[3]) >= 1000], [])
+        self.assertEqual([row for row in rows if row[0].startswith("/sys") and int(row[1]) & 0o022], [])
+
+    def test_udev_accepts_the_rules(self):
+        _, rules = self.policy(DEVD / "generated_ueventd_policy.c")
+        result = subprocess.run(["udevadm", "verify", "--resolve-names=never", rules], text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_missing_group_stops_the_build(self):
+        self.policy(DEVD / "generated_ueventd_policy.c", expected=1, groups={k: v for k, v in GROUPS.items() if k != "render"})
 
     def test_changed_source_stops_the_build(self):
         source = self.root / "other.c"

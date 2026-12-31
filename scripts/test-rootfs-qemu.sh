@@ -313,7 +313,35 @@ compgen -G '/etc/systemd/zram-generator.conf.d/*.conf' >/dev/null ||
        -s /etc/systemd/system/tb330fu-zram.service ]] || fail 'missing ZRAM config'
 [[ -s /etc/sysctl.d/99-tb330xu-perf.conf ]] || fail 'missing performance sysctl'
 if systemctl --root=/ is-enabled --quiet systemd-networkd-wait-online.service; then fail 'boot waits for a USB network link'; fi
-grep -Fq device-policy.py /usr/local/sbin/tb330fu-devd || fail 'tb330fu-devd lacks the /dev/fuse and /dev/rtc0 rules'
+# BEGIN DEVICES
+grep -Fq device-policy.py /usr/local/sbin/tb330fu-devd || fail 'tb330fu-devd has the device rights of Android'
+rules=/etc/udev/rules.d/98-tb330xu-devices.rules
+[[ -s "$rules" ]] || fail "missing $rules"
+for pair in $(sed -n 's/^# gids in tb330fu-devd: //p' "$rules" | grep . || echo none=0); do
+    [[ "$(getent group "${pair%=*}" | cut -d: -f3)" == "${pair#*=}" ]] || fail "tb330fu-devd was built with another gid: $pair"
+done
+# Groups alone decide who may use a device. The tmpfs of the target kernel has no ACLs, so uaccess gives nothing.
+for group in audio video render netdev; do
+    id -nG "$TB_USER" | tr ' ' '\n' | grep -Fxq "$group" || fail "$TB_USER is not in the group $group"
+done
+may_use() { # node below /dev: can the desktop account open a file that has the rights from the rules?
+    local line found='' node=/run/tb330xu-device
+    while IFS= read -r line; do
+        [[ "$line" =~ ^ENV\{DEVNAME\}==\"/dev/([^\"]+)\",\ OWNER=\"root\",\ GROUP=\"([a-z]+)\",\ MODE=\"([0-7]+)\"$ ]] || continue
+        # shellcheck disable=SC2053 # a pattern
+        [[ "$1" != ${BASH_REMATCH[1]} ]] || found="${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
+    done < "$rules"
+    [[ -n "$found" ]] || fail "$rules has nothing for /dev/$1"
+    install -o root -g "${found% *}" -m "${found#* }" /dev/null "$node"
+    runuser -u "$TB_USER" -- bash -c ': <> "$1"' _ "$node" 2>/dev/null
+}
+for node in snd/controlC0 snd/pcmC0D0p dri/card0 dri/renderD128 rfkill video10 video11 fuse; do
+    may_use "$node" || fail "$TB_USER cannot open /dev/$node"
+done
+for node in ttyC0 rtc0 vhost-vsock pmsg0; do
+    if may_use "$node"; then fail "$TB_USER can open /dev/$node"; fi
+done
+# END DEVICES
 command -v earlyoom >/dev/null || fail 'missing earlyoom'
 systemctl --root=/ is-enabled --quiet earlyoom.service || fail 'earlyoom is not enabled'
 

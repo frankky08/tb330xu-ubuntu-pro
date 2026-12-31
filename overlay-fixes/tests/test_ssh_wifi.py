@@ -1,4 +1,5 @@
 """tb330xu-ssh-wifi with recorded iptables commands. The rules themselves were tried on the tablet's kernel in QEMU."""
+import configparser
 import os
 from pathlib import Path
 import subprocess
@@ -86,6 +87,14 @@ class SshWifiTest(unittest.TestCase):
         self.assertIn("Wants=network-pre.target", unit)
         self.assertIn("ExecStart=/usr/local/sbin/tb330xu-ssh-wifi apply", unit)
         self.assertNotIn("ExecStart=-", UNIT.read_text())
+
+    def test_both_ssh_entry_points_require_successful_firewall_startup(self):
+        for unit in ("ssh.service", "ssh.socket"):
+            with self.subTest(unit=unit):
+                config = configparser.ConfigParser()
+                self.assertTrue(config.read((UNIT.parent / f"{unit}.d").glob("*.conf")))
+                for key in ("Requires", "After"):
+                    self.assertIn(UNIT.name, config["Unit"][key].split())
 
 
 if __name__ == "__main__":

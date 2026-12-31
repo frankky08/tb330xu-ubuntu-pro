@@ -105,6 +105,20 @@ index ab4e139..a272f3c 100644
  
  [Install]
  WantedBy=multi-user.target
+diff --git a/overlay/etc/systemd/system/tb330xu-modem.service b/overlay/etc/systemd/system/tb330xu-modem.service
+index fb7f89f..e79cf04 100644
+--- a/overlay/etc/systemd/system/tb330xu-modem.service
++++ b/overlay/etc/systemd/system/tb330xu-modem.service
+@@ -8,6 +8,9 @@ Before=tb330fu-audio.service
+ Type=oneshot
+ RemainAfterExit=yes
+ ExecStart=/usr/libexec/tb330xu-modem.sh
++# ccci_rpcd catches SIGTERM but does not exit, so every shutdown waited 90 s for the SIGKILL. ccci_mdinit does react: the
++# modem is off within 1 s.
++TimeoutStopSec=5
+ 
+ [Install]
+ WantedBy=multi-user.target
 diff --git a/overlay/etc/systemd/system/tb330xu-powersave.service b/overlay/etc/systemd/system/tb330xu-powersave.service
 index d2d1fa3..13d9953 100644
 --- a/overlay/etc/systemd/system/tb330xu-powersave.service

@@ -14,16 +14,10 @@ usage() {
 }
 
 apply() {
-    local tool rules failed=0
-    rules=":$CHAIN - [0:0]"
-    if [[ ! -e "$FLAG" ]]; then
-        rules+=$'\n'"-A $CHAIN -i lo -j RETURN"
-        rules+=$'\n'"-A $CHAIN -i usb0 -j RETURN"
-        rules+=$'\n'"-A $CHAIN -p tcp -j REJECT --reject-with tcp-reset"
-    fi
+    local tool failed=0
     for tool in iptables-legacy ip6tables-legacy; do
         # --noflush leaves other chains alone; naming our chain empties and refills it in one step
-        if ! printf '*filter\n%s\nCOMMIT\n' "$rules" | "/usr/sbin/$tool-restore" -w 5 --noflush; then
+        if ! printf '*filter\n:%s - [0:0]%s\nCOMMIT\n' "$CHAIN" "$rules" | "/usr/sbin/$tool-restore" -w 5 --noflush; then
             echo "tb330xu-ssh-wifi: $tool-restore failed" >&2
             failed=1
             continue
@@ -37,23 +31,67 @@ apply() {
     return "$failed"
 }
 
-status() {
-    if [[ -e "$FLAG" ]]; then
-        echo 'SSH is open on every network, Wi-Fi included (key only)'
-    else
-        echo 'SSH is open over USB only (192.168.7.2)'
-    fi
+check_rules() {
+    local tool live line first chain failed=0
+    for tool in iptables-legacy ip6tables-legacy; do
+        if ! live=$("/usr/sbin/$tool" -w 5 -S); then
+            echo "tb330xu-ssh-wifi: cannot read $tool rules (run with sudo)" >&2
+            failed=1
+            continue
+        fi
+        # Check one snapshot. An earlier INPUT rule could bypass the SSH jump.
+        first='' chain=''
+        while IFS= read -r line; do
+            case "$line" in
+                "-A INPUT "*) first=${first:-$line} ;;
+                "-N $CHAIN"|"-A $CHAIN "*) chain+=$'\n'"$line" ;;
+            esac
+        done <<< "$live"
+        if [[ $first != "-A INPUT -p tcp -m tcp --dport 22 -j $CHAIN" ]]; then
+            echo "tb330xu-ssh-wifi: $tool mismatch: expected SSH jump first in INPUT" >&2
+            failed=1
+        fi
+        if [[ $chain != $'\n'"-N $CHAIN$rules" ]]; then
+            echo "tb330xu-ssh-wifi: $tool mismatch: missing or unexpected $CHAIN rules" >&2
+            failed=1
+        fi
+    done
+    return "$failed"
 }
 
 [[ $# -eq 1 ]] || usage
 case "$1" in
-    on|off|apply) [[ $EUID -eq 0 ]] || { echo 'run this with sudo' >&2; exit 1; } ;;
-    status) status; exit ;;
+    on|off|apply)
+        [[ $EUID -eq 0 ]] || { echo 'run this with sudo' >&2; exit 1; }
+        # The xtables lock covers one command, not both families and the flag.
+        exec 9>/run/tb330xu-ssh-wifi.lock || exit 1
+        flock -n 9 || { echo 'tb330xu-ssh-wifi: cannot lock firewall state' >&2; exit 1; }
+        ;;
+    status) ;;
     *) usage ;;
 esac
-case "$1" in
-    on) mkdir -p "${FLAG%/*}" && : > "$FLAG" || exit 1 ;;
-    off) rm -f "$FLAG" || exit 1 ;;
-esac
-apply || exit 1
-status
+if [[ $1 == on ]]; then
+    mkdir -p "${FLAG%/*}" && : > "$FLAG" || exit 1
+fi
+
+# Use the target mode throughout. Only forget the open setting once both families are closed.
+rules=
+if [[ $1 == off || ! -e "$FLAG" ]]; then
+    rules+=$'\n'"-A $CHAIN -i lo -j RETURN"
+    rules+=$'\n'"-A $CHAIN -i usb0 -j RETURN"
+    rules+=$'\n'"-A $CHAIN -p tcp -j REJECT --reject-with tcp-reset"
+    mode='over USB only (192.168.7.2)'
+else
+    mode='on every network, Wi-Fi included (key only)'
+fi
+if [[ $1 != status ]]; then
+    apply || exit 1
+fi
+if ! check_rules; then
+    [[ $1 != status ]] || echo "Configured: SSH $mode (live policy unverified)"
+    exit 1
+fi
+if [[ $1 == off ]]; then
+    rm -f "$FLAG" || exit 1
+fi
+echo "SSH is open $mode"

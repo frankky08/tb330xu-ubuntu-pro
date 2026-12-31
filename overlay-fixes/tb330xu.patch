@@ -1158,7 +1158,7 @@ index 95e37c3..b33c7b2 100755
 +echo "=== EXTRA MODULES BUILT OK ==="
 +sha256sum "$OUT/tb330xu_ged_ge.ko" "$OUT/tb330xu_backlight.ko" "$OUT/tb330fu_iio.ko" "$OUT/v4l2loopback-tb330fu.ko"
 diff --git a/scripts/build-rootfs-tb330xu.sh b/scripts/build-rootfs-tb330xu.sh
-index b59dab6..c0d6643 100755
+index b59dab6..a748c02 100755
 --- a/scripts/build-rootfs-tb330xu.sh
 +++ b/scripts/build-rootfs-tb330xu.sh
 @@ -5,7 +5,7 @@
@@ -1175,13 +1175,14 @@ index b59dab6..c0d6643 100755
  export TB_ROOT_UUID="${TB_ROOT_UUID:-7292ba20-d80a-45be-8002-000000000024}"
  export TB_USER="${TB_USER:-ubuntu}"
 -export TB_PASSWORD="${TB_PASSWORD:-ubuntu}"
+-export TB_TZ="${TB_TZ:-UTC}"
 +export TB_PASSWORD="${TB_PASSWORD:-}"
 +export TB_DRM_MODE="${TB_DRM_MODE:-simpledrm}"
 +[[ $TB_USER =~ ^[a-z_][a-z0-9_-]*$ && $TB_USER != root ]] || { echo "Invalid TB_USER" >&2; exit 1; }
 +[[ $TB_PASSWORD != ubuntu ]] || { echo "Refusing the default password" >&2; exit 1; }
 +case $TB_DRM_MODE in simpledrm|mdrm) ;; *) echo "Invalid TB_DRM_MODE" >&2; exit 1 ;; esac
 +case ${TB_REQUIRE_ANDROID_HAL:-0} in 0|1) ;; *) echo "Invalid TB_REQUIRE_ANDROID_HAL" >&2; exit 1 ;; esac
- export TB_TZ="${TB_TZ:-UTC}"
++export TB_TZ="${TB_TZ:-Asia/Bangkok}"
  
  PORT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 -cd /work/tb330fu-ubuntu

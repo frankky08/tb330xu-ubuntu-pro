@@ -1,0 +1,78 @@
+"""Run single steps of the Pro layer on a disposable tree. No root, chroot or network."""
+import configparser
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+PROJECT = Path(__file__).resolve().parents[2]
+LAYER = PROJECT / "scripts/apply-tb330xu-pro-layer.sh"
+
+
+class ProLayerTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for zone in ("Asia/Bangkok", "Europe/Paris"):
+            path = self.root / "usr/share/zoneinfo" / zone
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("TZif2")
+        (self.root / "etc/gdm3").mkdir(parents=True)
+
+    def step(self, name, expected=0, **env):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("TB_")}
+        result = subprocess.run(["bash", "-c", f'source "$1"; R=$2; {name}', "test", LAYER, self.root],
+                                env={**clean, **env}, text=True, capture_output=True)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        return result.stderr
+
+    def greeter(self):
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(self.root / "etc/gdm3/greeter.dconf-defaults")
+        return parser
+
+    def test_greeter_has_no_animations(self):
+        # Without VTs logind switches to the new session while the greeter is still fading out. The paused fade never
+        # ends, so GDM never gets the request to start the session.
+        self.step("write_greeter")
+        self.assertEqual(self.greeter()["org/gnome/desktop/interface"]["enable-animations"], "false")
+
+    def test_desktop_keeps_animations(self):
+        desktop = configparser.ConfigParser(interpolation=None)
+        desktop.read(PROJECT / "overlay-pro/etc/dconf/db/local.d/01-tb330xu-desktop")
+        self.assertEqual(desktop["org/gnome/desktop/interface"]["enable-animations"], "true")
+
+    def test_greeter_is_idempotent_and_keeps_other_settings(self):
+        path = self.root / "etc/gdm3/greeter.dconf-defaults"
+        path.write_text("[org/gnome/login-screen]\nlogo='x'\n")
+        self.step("write_greeter")
+        once = path.read_text()
+        self.step("write_greeter")
+        self.assertEqual(path.read_text(), once)
+        self.assertEqual(self.greeter()["org/gnome/login-screen"]["logo"], "'x'")
+
+    def zone(self):
+        return os.readlink(self.root / "etc/localtime"), (self.root / "etc/timezone").read_text()
+
+    def test_timezone_files_agree(self):
+        (self.root / "etc/localtime").symlink_to("/usr/share/zoneinfo/UTC")
+        (self.root / "etc/timezone").write_text("UTC\n")
+        self.step("set_timezone")
+        self.assertEqual(self.zone(), ("/usr/share/zoneinfo/Asia/Bangkok", "Asia/Bangkok\n"))
+        self.step("set_timezone", TB_TZ="Europe/Paris")
+        self.assertEqual(self.zone(), ("/usr/share/zoneinfo/Europe/Paris", "Europe/Paris\n"))
+
+    def test_unknown_timezone_changes_nothing(self):
+        self.step("set_timezone")
+        before = self.zone()
+        for bad in ("Asia/Nowhere", "../../etc/passwd", "Asia"):
+            with self.subTest(zone=bad):
+                self.assertIn("time zone", self.step("set_timezone", expected=1, TB_TZ=bad))
+                self.assertEqual(self.zone(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

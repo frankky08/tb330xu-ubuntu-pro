@@ -35,6 +35,13 @@
 - **`T3-18` (`gnome-software` autostart):** เพิ่ม `overlay-pro/etc/xdg/autostart/org.gnome.Software.desktop` ปิดเฉพาะ background service ตอนล็อกอิน (เปิดแอปจากไอคอนได้ตามปกติ)
 - **`T3-20` (Firefox Wayland):** เพิ่ม `overlay-pro/etc/environment.d/91-tb330xu-firefox.conf` (`MOZ_ENABLE_WAYLAND=1`)
 
+## Post-Flash Audit Round 1 (branch `fix/tb330xu-audit-round1`, 2026-12-31)
+
+แก้จากผลตรวจบนเครื่องจริงที่แฟลช `e928381` ชุดนี้แก้เฉพาะ rootfs ไม่แตะ DTB/`cd-gpios`, kernel cmdline และ `vendor_boot`
+
+- **GDM ค้างหลังใส่รหัส:** kernel ไม่มี VT ทำให้ logind สลับ session ก่อน greeter fade จบ จึงปิด animation เฉพาะ greeter (`enable-animations=false`) เดสก์ท็อปยังมี animation ตามเดิม
+- **เขตเวลา:** ค่าเริ่มต้น `TB_TZ=Asia/Bangkok` และเขียน `/etc/localtime` กับ `/etc/timezone` ให้ตรงกัน
+
 ## File Map
 
 | พื้นที่ | หน้าที่ |

@@ -190,6 +190,8 @@ if (len(component.findall("exec")) != 1 or command != [engine, "--ibus"]
         or not Path(engine).is_file() or not os.access(engine, os.X_OK)):
     raise SystemExit("FAIL Layer 1: invalid IBus libthai executable")
 IBUS
+zone=$(readlink /etc/localtime) || fail '/etc/localtime is not a link'
+[[ -f $zone && "$zone" == "/usr/share/zoneinfo/$(cat /etc/timezone)" ]] || fail "/etc/timezone differs from $zone"
 home=$(getent passwd "$TB_USER" | cut -d: -f6)
 sources=$(runuser -u "$TB_USER" -- env -i HOME="$home" USER="$TB_USER" PATH=/usr/bin:/bin \
     LANG=C.UTF-8 DCONF_PROFILE=user GSETTINGS_BACKEND=dconf \
@@ -252,6 +254,8 @@ printf 'file-db:%s\n' "$greeter_db" > "$greeter_profile"
     fail 'GDM greeter OSK is not enabled'
 [[ "$(DCONF_PROFILE="$greeter_profile" dconf read /org/gnome/desktop/session/idle-delay)" == 'uint32 0' ]] ||
     fail 'GDM greeter idle-delay must be uint32 0'
+[[ "$(DCONF_PROFILE="$greeter_profile" dconf read /org/gnome/desktop/interface/enable-animations)" == false ]] ||
+    fail 'GDM greeter animations must be off (login hangs without VTs)'
 for pkey in sleep-inactive-ac-type sleep-inactive-battery-type power-button-action; do
     [[ "$(DCONF_PROFILE="$greeter_profile" dconf read "/org/gnome/settings-daemon/plugins/power/$pkey")" == "'nothing'" ]] ||
         fail "GDM greeter power setting $pkey is not 'nothing'"

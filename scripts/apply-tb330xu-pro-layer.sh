@@ -4,7 +4,7 @@
 #   scripts/apply-tb330xu-pro-layer.sh --overlay-only <ROOTFS_DIR>  copy overlay-pro/ only (no chroot, no network)
 # It only writes files below ROOTFS_DIR: no block device or partition is ever opened or flashed.
 # Env:
-#   TB_USER (ubuntu), TB_LANG (th_TH.UTF-8), TB_CACHE (font download cache)
+#   TB_USER (ubuntu), TB_LANG (th_TH.UTF-8), TB_TZ (Asia/Bangkok), TB_CACHE (font download cache)
 #   TB_USER_PASSWORD_HASH ()  password of TB_USER as SHA-512 ($6$) or yescrypt ($y$) hash, e.g. from "openssl passwd -6".
 #                             Not set: the account is locked, and each tablet makes a one-time password of its own at the
 #                             first boot and shows it on the login screen (tb330xu-first-login).
@@ -21,6 +21,7 @@ PORT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OVERLAY="$PORT_DIR/overlay-pro"
 TB_USER="${TB_USER:-ubuntu}"
 TB_LANG="${TB_LANG:-th_TH.UTF-8}"
+TB_TZ="${TB_TZ:-Asia/Bangkok}"
 TB_CACHE="${TB_CACHE:-/var/cache/tb330xu}"
 TB_USER_PASSWORD_HASH="${TB_USER_PASSWORD_HASH:-}"
 export -n TB_USER_PASSWORD_HASH     # the programs started below have no use for it
@@ -486,20 +487,20 @@ mask_unit() {
     ln -sfn /dev/null "$d"
 }
 
-configure_system() {
-    local d conf greeter
+# /etc/localtime sets the clock, but some programs read the name in /etc/timezone. timedatectl changes only the former.
+set_timezone() {
+    local d
+    [[ -f $R/usr/share/zoneinfo/$TB_TZ ]] || die "unknown time zone '$TB_TZ'"
+    d=$(dest_path etc/localtime)
+    ln -sfn -- "/usr/share/zoneinfo/$TB_TZ" "$d"
+    own_root etc/localtime
+    write_file etc/timezone <<< "$TB_TZ"
+}
 
-    printf 'en_US.UTF-8 UTF-8\nth_TH.UTF-8 UTF-8\n' | write_file etc/locale.gen
-    in_root locale-gen
-    in_root update-locale "LANG=$TB_LANG"
-
-    in_root id gdm > /dev/null || die "gdm user missing after installing gdm3"
-    in_root groupadd -f render
-    in_root usermod -aG render,video "$TB_USER"
-    in_root usermod -aG render,video gdm
-
-    set_credential
-    printf '[daemon]\nWaylandEnable=true\nAutomaticLoginEnable=false\n' | write_file etc/gdm3/custom.conf
+# No animations on the login screen: this kernel has no VTs, so logind makes the new session active while the greeter still
+# fades out. The paused fade never ends, GDM is never asked to start the session and the login hangs.
+write_greeter() {
+    local greeter
     greeter=$(dest_path etc/gdm3/greeter.dconf-defaults)
     touch "$greeter"
     sed -i '/^# BEGIN tb330xu$/,/^# END tb330xu$/d' "$greeter"
@@ -507,6 +508,8 @@ configure_system() {
 # BEGIN tb330xu
 [org/gnome/mutter]
 experimental-features=['scale-monitor-framebuffer']
+[org/gnome/desktop/interface]
+enable-animations=false
 [org/gnome/desktop/a11y/applications]
 screen-keyboard-enabled=true
 [org/gnome/desktop/input-sources]
@@ -520,6 +523,24 @@ power-button-action='nothing'
 # END tb330xu
 GREETER
     own_root etc/gdm3/greeter.dconf-defaults
+}
+
+configure_system() {
+    local d conf
+
+    printf 'en_US.UTF-8 UTF-8\nth_TH.UTF-8 UTF-8\n' | write_file etc/locale.gen
+    in_root locale-gen
+    in_root update-locale "LANG=$TB_LANG"
+    set_timezone
+
+    in_root id gdm > /dev/null || die "gdm user missing after installing gdm3"
+    in_root groupadd -f render
+    in_root usermod -aG render,video "$TB_USER"
+    in_root usermod -aG render,video gdm
+
+    set_credential
+    printf '[daemon]\nWaylandEnable=true\nAutomaticLoginEnable=false\n' | write_file etc/gdm3/custom.conf
+    write_greeter
     echo /usr/sbin/gdm3 | write_file etc/X11/default-display-manager
     d=$(dest_path etc/systemd/system/display-manager.service)
     ln -sfn /usr/lib/systemd/system/gdm.service "$d"
@@ -595,6 +616,7 @@ main() {
     [[ $TB_ZRAM_BUILTIN == [01] ]] || die "TB_ZRAM_BUILTIN must be 0 or 1"
     [[ $TB_KEEP_CJK == [01] ]] || die "TB_KEEP_CJK must be 0 or 1"
     [[ $TB_LANG == th_TH.UTF-8 || $TB_LANG == en_US.UTF-8 ]] || die "TB_LANG must be th_TH.UTF-8 or en_US.UTF-8"
+    [[ $TB_TZ =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ ]] || die "invalid TB_TZ '$TB_TZ'"
 
     resolve_drm_mode
 
@@ -630,4 +652,4 @@ main() {
     note "done: $R"
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

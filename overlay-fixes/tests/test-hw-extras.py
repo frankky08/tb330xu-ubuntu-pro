@@ -140,8 +140,28 @@ echo x >> {self.root}/slept
         self.assertEqual(self.run_script().returncode, 0)
         self.assertEqual(self.loads()[0], [])
 
+    def test_camera_shares_only_the_two_system_heaps(self):
+        # The same two as in rootfs/device-policy.py; the others include the secure heaps.
+        text = HAL.read_text()
+        helper = text[text.index("restrict_devices() {"):]
+        helper = helper[:helper.index("\n}\n") + 3].replace("-c $dev", "-f $dev")
+        camera = next(line for line in text.splitlines() if "restrict_devices /dev/camera-isp" in line)
+        for name in ("camera-isp", "dma_heap/system", "dma_heap/system-uncached", "dma_heap/system-secure",
+                     "dma_heap/mtk_mm", "dma_heap/mtk_svp_region"):
+            node = self.root / "dev" / name
+            node.parent.mkdir(exist_ok=True)
+            node.touch()
+        for tool in ("chgrp", "chmod"):
+            self.tool(tool, f'echo "{tool} $1 ${{2#{self.root}}}" >> {self.root}/rights')
+        subprocess.run(["bash", "-euc", helper + camera.replace("/dev/", f"{self.root}/dev/")], check=True,
+                       env={**os.environ, "PATH": f"{self.root}/bin:{os.environ['PATH']}"})
+        self.assertEqual(sorted((self.root / "rights").read_text().splitlines()), sorted(
+            f"{right} /dev/{name}" for name in ("camera-isp", "dma_heap/system", "dma_heap/system-uncached")
+            for right in ("chgrp video", "chmod 0660")))
+
 
 if __name__ == "__main__":
     XU, FU = (Path(sys.argv.pop(1)).resolve() for _ in range(2))
     SCRIPT = XU / "overlay/usr/libexec/tb330xu-hw-extras.sh"
+    HAL = XU / "overlay/usr/libexec/tb330xu-android-hal.sh"
     unittest.main()

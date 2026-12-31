@@ -262,7 +262,7 @@ index c0a16da..21515a8 100755
  esac
 -exit 0
 diff --git a/overlay/usr/libexec/tb330xu-android-hal.sh b/overlay/usr/libexec/tb330xu-android-hal.sh
-index d7e01a6..61af891 100755
+index d7e01a6..ca1a8e2 100755
 --- a/overlay/usr/libexec/tb330xu-android-hal.sh
 +++ b/overlay/usr/libexec/tb330xu-android-hal.sh
 @@ -1,59 +1,68 @@
@@ -467,7 +467,7 @@ index d7e01a6..61af891 100755
 -            env "${SENV[@]}" "$LINKER" /usr/local/lib/tb330fu/tb330fu-camera-daemon >"$LOGDIR/camera-daemon.log" 2>&1 &
 -        fi
 -    fi
-+    restrict_devices /dev/camera-isp /dev/kd_camera_hw /dev/camera-dpe /dev/camera-fdvt /dev/camera-mem /dev/ccu /dev/mtk_mdp /dev/flashlight /dev/dma_heap/* /dev/video10 /dev/video11
++    restrict_devices /dev/camera-isp /dev/kd_camera_hw /dev/camera-dpe /dev/camera-fdvt /dev/camera-mem /dev/ccu /dev/mtk_mdp /dev/flashlight /dev/dma_heap/system /dev/dma_heap/system-uncached /dev/video10 /dev/video11
 +    require_binary /vendor/bin/hw/camerahalserver
 +    env "${AENV[@]}" "$LINKER" /vendor/bin/hw/camerahalserver >"$LOGDIR/camerahalserver.log" 2>&1 &
 +    camera_pid=$!

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
 
 PROJECT = Path(__file__).resolve().parents[2]
@@ -88,6 +89,11 @@ class ProLayerTest(unittest.TestCase):
 
     OSK = "usr/share/gnome-shell/extensions/gjsosk@vishram1123.com"
 
+    def dconf(self):
+        merged = configparser.ConfigParser(interpolation=None)
+        merged.read(sorted((PROJECT / "overlay-pro/etc/dconf/db/local.d").iterdir()))
+        return merged
+
     def test_osk_is_unpacked_patched_and_readable(self):
         self.step("umask 077; unpack_gjs_osk; unpack_gjs_osk")
         osk = self.root / self.OSK
@@ -114,6 +120,33 @@ class ProLayerTest(unittest.TestCase):
         archive.write_bytes(archive.read_bytes() + b"x")
         self.assertIn("checksum", self.step(f"PORT_DIR={copy}; unpack_gjs_osk", expected=1))
         self.assertFalse((self.root / self.OSK).exists())
+
+    def test_osk_defaults_fit_the_extension(self):
+        self.step("unpack_gjs_osk")
+        osk = self.root / self.OSK
+        conf = self.dconf()
+        self.assertEqual(conf["org/gnome/shell"]["enabled-extensions"], "['gjsosk@vishram1123.com']")
+        # The stock keyboard is the fallback, so its switch stays on.
+        self.assertEqual(conf["org/gnome/desktop/a11y/applications"]["screen-keyboard-enabled"], "true")
+        section = conf["org/gnome/shell/extensions/gjsosk"]
+        schema = ET.parse(osk / "schemas/org.gnome.shell.extensions.gjsosk.gschema.xml").getroot().find("schema")
+        types = {key.get("name"): key.get("type") for key in schema.findall("key")}
+        valid = {"i": str.isdigit, "b": ("true", "false").__contains__}
+        for key, value in section.items():
+            with self.subTest(key=key):
+                self.assertTrue(valid[types[key]](value), value)
+        self.assertGreaterEqual(int(section["landscape-width-percent"]), 95)
+        self.assertLessEqual(int(section["landscape-height-percent"]), 32)
+        self.assertEqual(section["enable-drag"], "false")       # docked, so windows are not covered
+        layouts = json.loads((osk / "physicalLayouts.json").read_text())
+        *rows, _ = list(layouts.values())[int(section["layout-landscape"])]
+        keys = {key["key"] for row in rows for key in row}
+        self.assertLessEqual({"ESC", "TAB", "LCTL", "LALT", "UP", "DOWN", "LEFT", "RGHT", "LANG"}
+                             | {f"AE{n:02}" for n in range(1, 11)}, keys)
+        self.assertEqual({sum(key.get("width", 1) for key in row) for row in rows}, {16})
+
+    def test_input_sources_are_us_and_thai(self):
+        self.assertEqual(self.dconf()["org/gnome/desktop/input-sources"]["sources"], "[('xkb', 'us'), ('xkb', 'th')]")
 
 
 if __name__ == "__main__":

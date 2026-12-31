@@ -193,12 +193,28 @@ IBUS
 zone=$(readlink /etc/localtime) || fail '/etc/localtime is not a link'
 [[ -f $zone && "$zone" == "/usr/share/zoneinfo/$(cat /etc/timezone)" ]] || fail "/etc/timezone differs from $zone"
 home=$(getent passwd "$TB_USER" | cut -d: -f6)
-sources=$(runuser -u "$TB_USER" -- env -i HOME="$home" USER="$TB_USER" PATH=/usr/bin:/bin \
-    LANG=C.UTF-8 DCONF_PROFILE=user GSETTINGS_BACKEND=dconf \
-    gsettings get org.gnome.desktop.input-sources sources) || fail "cannot read $TB_USER input sources"
-for source in "('xkb', 'us')" "('xkb', 'th')" "('ibus', 'libthai')"; do
-    [[ "$sources" == *"$source"* ]] || fail "missing dconf input $source in $sources"
-done
+# BEGIN DESKTOP
+osk=/usr/share/gnome-shell/extensions/gjsosk@vishram1123.com
+[[ "$(dpkg-query -W -f='${Version}' gnome-shell)" == 46.* ]] || fail 'the GJS OSK patch is made for GNOME Shell 46'
+[[ -s "$osk/extension.js" && -s "$osk/schemas/gschemas.compiled" && -s "$osk/keycodes/us.json" && -s "$osk/keycodes/th.json" ]] ||
+    fail 'GJS OSK is incomplete'
+[[ -z "$(find "$osk" ! \( -uid 0 -gid 0 \) -o -perm /022 | head -n 1)" ]] || fail 'GJS OSK must belong to root'
+while read -r schema key want; do
+    got=$(runuser -u "$TB_USER" -- env -i HOME="$home" USER="$TB_USER" PATH=/usr/bin:/bin LANG=C.UTF-8 DCONF_PROFILE=user \
+        GSETTINGS_BACKEND=dconf GSETTINGS_SCHEMA_DIR="$osk/schemas" gsettings get "$schema" "$key") ||
+        fail "cannot read $schema $key as $TB_USER"
+    [[ "$got" == "$want" ]] || fail "$TB_USER gets $schema $key $got instead of $want"
+done <<'DEFAULTS'
+org.gnome.desktop.input-sources sources [('xkb', 'us'), ('xkb', 'th')]
+org.gnome.desktop.a11y.applications screen-keyboard-enabled true
+org.gnome.shell enabled-extensions ['gjsosk@vishram1123.com']
+org.gnome.shell.extensions.gjsosk layout-landscape 10
+org.gnome.shell.extensions.gjsosk landscape-width-percent 100
+org.gnome.shell.extensions.gjsosk landscape-height-percent 30
+org.gnome.shell.extensions.gjsosk enable-drag false
+DEFAULTS
+if command -v snap >/dev/null || [[ -e /usr/lib/snapd || -e /snap ]]; then fail 'snapd is installed'; fi
+# END DESKTOP
 
 declare -A seen=()
 for package; do

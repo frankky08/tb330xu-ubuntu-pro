@@ -1,6 +1,7 @@
-# English (US), Thai (plain keyboard layout) and Thai (LibThai through IBus, with sequence checking). Super+Space switches.
+# English (US) and Thai (Kedmanee). Super+Space or the language key of the on-screen keyboard switches. The LibThai engine for
+# IBus stays installed and can be added in Settings.
 [org/gnome/desktop/input-sources]
-sources=[('xkb', 'us'), ('xkb', 'th'), ('ibus', 'libthai')]
+sources=[('xkb', 'us'), ('xkb', 'th')]
 per-window=false
 
 [org/gnome/desktop/wm/keybindings]

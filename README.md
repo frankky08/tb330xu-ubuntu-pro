@@ -12,11 +12,12 @@ Single-OS Ubuntu 24.04 ARM64 สำหรับ `TB330XU` (MediaTek Helio G88 MT
 
 ## สิ่งที่ใส่ไว้ในซอร์ส
 
-- **Thai Desktop:** `th_TH.UTF-8` + `en_US.UTF-8`, `ibus-libthai`, keyboard `xkb us` + `xkb th` (สลับด้วย Super+Space)
+- **Thai Desktop:** `th_TH.UTF-8` + `en_US.UTF-8`, keyboard `xkb us` + `xkb th` (สลับด้วย Super+Space หรือปุ่มภาษาบนคีย์บอร์ดบนจอ) ส่วน `ibus-libthai` ติดตั้งไว้แต่ต้องเพิ่มเองใน Settings
 - **Fonts:** Noto (`Noto Sans Thai`, `Noto Looped Thai`, `Noto Serif Thai`), TLWG, Ubuntu, Sarabun (pin + checksum), Noto Color Emoji
 - **9 native apps (`.deb`, ไม่มี snap):** Firefox (Mozilla APT repo + `MOZ_ENABLE_WAYLAND=1`), Nautilus (พร้อม GKI `bwrap` fallback และตัด `/mnt/sdcard` ออกจาก `tracker-miner-fs-3`), GNOME Terminal, Software (ปิด background autostart), Calculator, File Roller, System Monitor, Tweaks, Extension Manager
 - **Performance & GKI Runtime:** ZRAM `zstd` (`min(ram, 4096)` พร้อม non-`devtmpfs` generator + `/dev/zram0` node drop-in), tuned `sysctl`, `earlyoom`
 - **Display & Login:** 90 Hz scale 1.5, GDM3 Wayland (`Wants=tb330fu-gpu.service` fallback ปลอดภัย ไม่บล็อกหน้า Login), On-Screen Keyboard เปิดตั้งแต่วินาทีแรกที่หน้า GDM พร้อมปิด auto-suspend / screen-blank lock
+- **คีย์บอร์ดบนจอ:** GJS OSK (pin + checksum + patch ใน `vendor/gjs-osk/`) เต็มความกว้าง สูง 30% ของจอ มี `Esc`, แถวตัวเลข, `Ctrl`, `Alt`, ลูกศร หน้า login และหน้าจอล็อกใช้คีย์บอร์ดเดิมของ GNOME ซึ่งกลับมาบนเดสก์ท็อปเองเมื่อปิด extension
 - **Power & Lid:** `tb330xu-powersave` (แยก `backlight unknown` ออกจาก `screen off` และไม่จำเพดานความถี่ภายนอกค้าง) + `logind` lid switch ตั้งเป็น `lock` แทน `suspend` ที่ยังไม่รับรอง
 - **MicroSD:** `tb330xu-sd-ssd` เฉพาะ controller `mmc@11240000` (`ext4`, `exfat`, และ `vfat` พร้อม `utf8` สำหรับชื่อไฟล์ภาษาไทย)
 

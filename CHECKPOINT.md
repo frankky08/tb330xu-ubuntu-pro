@@ -51,12 +51,20 @@
 - **ไม่อยู่ในชุดนี้:** DTB/`cd-gpios`, kernel cmdline, DMA ของ simpledrm (M7), LTE (M9)
 - **Test ในเครื่อง:** `overlay-fixes/tests/test_pro_layer.py`, `test_sd_ssd.py`, `test-otg.py <FU_TREE>`, `test-hw-extras.py <XU_TREE>`, `test-devices.py <FU_TREE> <DEVD_SRC>` CI ยังไม่รันไฟล์ในโฟลเดอร์นี้
 
+## Post-Flash Audit Round 2 (branch `fix/tb330xu-audit-round2`, 2026-12-31)
+
+ต่อจาก round 1 แก้เฉพาะ rootfs เช่นเดิม **ยังไม่ได้ทดสอบชุดนี้บนแท็บเล็ต**
+
+- **คีย์บอร์ดบนจอ (GJS OSK `bc1bddf`):** ตัวต้นฉบับบอกว่ารองรับ GNOME 46 แต่สร้างคีย์บอร์ดไม่ได้ เพราะเรียก `global.stage.context` ที่มีตั้งแต่ GNOME 47 `vendor/gjs-osk/tb330xu.patch` แก้ข้อนี้ และแก้เรื่องต่อไปนี้: ไม่เขียน `screen-keyboard-enabled=false` ลงค่าผู้ใช้ (หลังไฟดับหน้าจอล็อกจะไม่มีคีย์บอร์ด), ซ่อนคีย์บอร์ดเดิมหลังสร้างตัวใหม่สำเร็จเท่านั้น, ไม่ทิ้งปุ่มเมื่อสองนิ้วยกพร้อมกัน, ไม่มี animation, เพิ่มปุ่มภาษาและ layout `Tablet US`, รวมส่วนแก้จาก PR #180 ของต้นทาง
+- **ทดสอบคีย์บอร์ดแล้ว** กับ GNOME Shell 46.0 จริงแบบ headless ที่ 1280x800 ด้วย `vendor/gjs-osk/shell-test.py` (จอสัมผัสจำลอง) ยังต้องวัด CPU บนแท็บเล็ต เพราะ extension เช็กตำแหน่ง pointer ทุก 50 ms
+
 ## File Map
 
 | พื้นที่ | หน้าที่ |
 |---|---|
 | `.github/workflows/build-and-test-tb330xu.yml` | build, protected-partition scan, QEMU gate, `MANIFEST.txt` / `fetch-stock-xu.py` packaging, release |
 | `patches/apply-upstream-fixes.sh` | apply fixes ลงสำเนา upstream อย่าง idempotent |
+| `vendor/gjs-osk/` | คีย์บอร์ดบนจอ: zip ต้นฉบับ, `SHA256SUMS`, patch, `LICENSE` (GPL-3.0), `shell-test.py` |
 | `overlay-fixes/` | `tb330xu.patch`, `tb330fu.patch`, helper scripts, `tests/` |
 | `scripts/apply-tb330xu-pro-layer.sh` | ติดตั้ง Pro layer, packages, greeter dconf, GKI `bwrap` wrapper, Sarabun, services ลง rootfs |
 | `overlay-pro/` | Thai desktop, tracker/wayland/autostart configs, non-`devtmpfs` generator & zram drop-in, logind/GDM overrides, first-login, SD tool / unit / udev |

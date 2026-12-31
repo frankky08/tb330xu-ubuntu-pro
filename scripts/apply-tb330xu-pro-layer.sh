@@ -324,7 +324,7 @@ set_credential() {
 
 # Reads back what a new session of the desktop account gets.
 verify_thai_input() {
-    local xml=/usr/share/ibus/component/libthai.xml want="[('xkb', 'us'), ('xkb', 'th'), ('ibus', 'libthai')]" got
+    local xml=/usr/share/ibus/component/libthai.xml want="[('xkb', 'us'), ('xkb', 'th')]" got
     grep -Eqs '<name>[[:space:]]*libthai[[:space:]]*</name>' "$R$xml" || die "$xml is missing or does not define the engine libthai (package ibus-libthai)"
     in_root install -d -m 0700 -o "$TB_USER" -g "$TB_GROUP" /run/tb330xu-check
     got=$(in_root runuser -u "$TB_USER" -- /usr/bin/env HOME="$TB_HOME" XDG_RUNTIME_DIR=/run/tb330xu-check DCONF_PROFILE=user \
